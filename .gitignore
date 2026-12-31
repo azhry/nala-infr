@@ -1,0 +1,37 @@
+.playwright-mcp/
+.agents/*
+!.agents/project.md
+!.agents/skills/
+!.agents/skills/**
+!.agents/workflows/
+!.agents/workflows/**
+!.agents/templates/
+!.agents/templates/**
+!.agents/knowledge/
+!.agents/knowledge/**
+.agents/config.md
+.agents/.env
+skills-lock.json
+notes.txt
+node_modules/
+.next
+.swc
+# Build artifacts
+*.bak
+__pycache__/
+*.pyc
+src-tauri/target/
+src-tauri/gen/
+frontend/.vite/
+frontend/dist/*
+!frontend/dist/.gitkeep
+*.log
+# Local environment and secrets
+.env
+.env.local
+.env.production
+.vault-config
+.codex
+.kilo
+# Application logs
+logs/
