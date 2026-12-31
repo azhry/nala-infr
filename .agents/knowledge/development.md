@@ -1,0 +1,68 @@
+# Nala Infr development
+
+## Prerequisites
+
+- Rust stable 1.97 or newer with Cargo (Windows: MSVC build tools and the `x86_64-pc-windows-msvc` target)
+- Node.js 24 or newer with npm
+- GNU Make
+- Windows: WebView2 runtime for launching the built desktop window
+- Linux: Tauri v2 system libraries (WebKitGTK 4.1, GTK 3, librsvg, and related development packages) for compiling the Tauri crate
+- The Tauri CLI is installed locally by `npm ci` from the root `package-lock.json`; no global install is required.
+
+## Layout
+
+```text
+.
+├── .agents/                  agent instructions, workflows, templates, project knowledge
+├── .github/workflows/        CI checks and Windows artifact upload
+├── frontend/                 React + TypeScript + Vite UI
+├── src-tauri/                Tauri v2 + Rust application crate
+│   ├── capabilities/         allowlisted main-window permissions
+│   ├── icons/                application icons
+│   ├── src/main.rs           desktop binary entrypoint
+│   ├── src/lib.rs            Tauri builder and `app_info` command
+│   ├── Cargo.toml            Rust package manifest
+│   ├── Cargo.lock            locked Rust dependency graph
+│   └── tauri.conf.json       Tauri v2 project configuration
+├── Makefile                  developer commands
+├── package.json              root Tauri CLI package
+└── README.md
+```
+
+## Commands
+
+Install both dependency sets once per checkout or dependency change:
+
+```bash
+npm ci
+npm --prefix frontend ci
+```
+
+Or run `make install`. Then use the Make targets:
+
+```bash
+make dev        # tauri dev: live desktop development
+make build      # tauri build --no-bundle: native desktop executable
+make check      # frontend typecheck/lint/build + Rust fmt/clippy/test
+make test       # frontend typecheck/lint/build + Rust unit tests
+make typecheck  # npm --prefix frontend run typecheck
+make lint       # npm --prefix frontend run lint
+make rust-check # cargo fmt --check + cargo clippy -D warnings
+make rust-test  # cargo test
+```
+
+A Tauri build writes the platform executable under `src-tauri/target/` (on Windows: `src-tauri/target/release/nala-infr.exe`). `src-tauri/target/`, `src-tauri/gen/`, `node_modules/`, `frontend/node_modules/`, `frontend/dist/*` except `.gitkeep`, and local logs are ignored.
+
+## CI
+
+`.github/workflows/ci.yml` runs on every pull request and push to `main`:
+
+- `rust` (Ubuntu): installs Tauri system libraries and stable Rust, then runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`.
+- `frontend` (Ubuntu): `npm ci`, TypeScript typecheck, ESLint, and Vite production build.
+- `windows-build` (Windows): installs Node.js, root and frontend dependencies, and Rust stable, runs `npm run build` (`tauri build --no-bundle`), and uploads `src-tauri/target/release/nala-infr.exe` as artifact `nala-infr-windows`.
+
+## Verification rules
+
+- Run Rust format/clippy/test and frontend typecheck/lint/build before committing changes that touch either layer.
+- UI changes require a genuine capture of the running Tauri window and the PR visual evidence artifact described in `AGENTS.md`.
+- Do not commit generated build output, `src-tauri/target/`, `src-tauri/gen/`, `frontend/dist` files other than `.gitkeep`, logs, or local secrets. `.agents/config.md` and `.agents/.env` are local-only and ignored by Git.
