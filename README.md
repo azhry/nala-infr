@@ -102,6 +102,7 @@ Nala Infr is intended to hold Kubernetes connection material in the Rust process
 
 ## Documentation
 
+- [Lens baseline](docs/lens-baseline.md)
 - [Architecture](.agents/knowledge/architecture.md)
 - [Development](.agents/knowledge/development.md)
 - [Security](.agents/knowledge/security.md)
