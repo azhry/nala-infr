@@ -1,0 +1,1063 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use k8s_openapi::api::core::v1::Namespace;
+use kube::api::{Api, ListParams};
+use kube::Client;
+use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+use crate::errors::{classify_kube_error, AppError, ErrorCode};
+use crate::kubeconfig::{build_client, kubeconfig_paths, list_contexts as load_contexts};
+use crate::types::{
+    ConnectionStatus, ContextsPayload, NamespaceSummary, NamespacesPayload,
+    CONNECTION_STATUS_EVENT, CONTEXTS_UPDATED_EVENT,
+};
+
+/// Injected event sink. Production wires this to `AppHandle::emit`; tests capture JSON values.
+pub type EventSink = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
+
+#[derive(Clone, Debug)]
+pub struct ManagerConfig {
+    pub request_timeout: Duration,
+    pub health_check_interval: Duration,
+    pub backoff_base: Duration,
+    pub backoff_max: Duration,
+    pub reload_debounce: Duration,
+    pub kubeconfig_paths: Option<Vec<PathBuf>>,
+}
+
+impl Default for ManagerConfig {
+    fn default() -> Self {
+        Self {
+            request_timeout: Duration::from_secs(5),
+            health_check_interval: Duration::from_secs(15),
+            backoff_base: Duration::from_millis(250),
+            backoff_max: Duration::from_secs(5),
+            reload_debounce: Duration::from_millis(200),
+            kubeconfig_paths: None,
+        }
+    }
+}
+
+struct ActiveConnection {
+    generation: u64,
+    context: String,
+    namespace: String,
+    client: Client,
+    cancel: CancellationToken,
+}
+
+struct ManagerState {
+    status: ConnectionStatus,
+    connection: Option<ActiveConnection>,
+    pending_token: Option<CancellationToken>,
+    monitor: Option<JoinHandle<()>>,
+}
+
+struct ManagerInner {
+    config: ManagerConfig,
+    events: EventSink,
+    state: Mutex<ManagerState>,
+    generation: AtomicU64,
+    live_tasks: AtomicUsize,
+    shutting_down: AtomicBool,
+}
+
+struct LiveTaskGuard {
+    inner: Arc<ManagerInner>,
+}
+
+impl LiveTaskGuard {
+    fn new(inner: Arc<ManagerInner>) -> Self {
+        inner.live_tasks.fetch_add(1, Ordering::SeqCst);
+        Self { inner }
+    }
+}
+
+impl Drop for LiveTaskGuard {
+    fn drop(&mut self) {
+        self.inner.live_tasks.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Owns the single active cluster connection, its namespace, cancellation token, and
+/// reconnect monitor. All renderer payloads are safe typed values with no credentials.
+#[derive(Clone)]
+pub struct ClusterManager {
+    inner: Arc<ManagerInner>,
+}
+
+impl ClusterManager {
+    pub fn new(config: ManagerConfig, events: EventSink) -> Self {
+        Self {
+            inner: Arc::new(ManagerInner {
+                config,
+                events,
+                state: Mutex::new(ManagerState {
+                    status: ConnectionStatus::Disconnected,
+                    connection: None,
+                    pending_token: None,
+                    monitor: None,
+                }),
+                generation: AtomicU64::new(0),
+                live_tasks: AtomicUsize::new(0),
+                shutting_down: AtomicBool::new(false),
+            }),
+        }
+    }
+
+    pub fn config(&self) -> &ManagerConfig {
+        &self.inner.config
+    }
+
+    pub fn kubeconfig_paths(&self) -> Vec<PathBuf> {
+        kubeconfig_paths(self.inner.config.kubeconfig_paths.as_deref())
+    }
+
+    pub fn live_task_count(&self) -> usize {
+        self.inner.live_tasks.load(Ordering::SeqCst)
+    }
+
+    fn generation(&self) -> u64 {
+        self.inner.generation.load(Ordering::SeqCst)
+    }
+
+    fn next_generation(&self) -> u64 {
+        self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn emit(&self, event: &str, payload: serde_json::Value) {
+        (self.inner.events)(event, payload);
+    }
+
+    fn emit_status(&self, status: &ConnectionStatus) {
+        if let Ok(payload) = serde_json::to_value(status) {
+            self.emit(CONNECTION_STATUS_EVENT, payload);
+        }
+    }
+
+    pub async fn connection_status(&self) -> ConnectionStatus {
+        self.inner.state.lock().await.status.clone()
+    }
+
+    pub async fn list_contexts(&self) -> Result<ContextsPayload, AppError> {
+        let paths = self.kubeconfig_paths();
+        load_contexts(&paths)
+    }
+
+    /// Reload contexts and emit `cluster:contexts-updated` on a valid read. Invalid reloads
+    /// return a safe error and do not emit raw kubeconfig content.
+    pub async fn reload_contexts(&self) -> Result<ContextsPayload, AppError> {
+        let payload = self.list_contexts().await?;
+        if let Ok(value) = serde_json::to_value(&payload) {
+            self.emit(CONTEXTS_UPDATED_EVENT, value);
+        }
+        Ok(payload)
+    }
+
+    pub async fn connect_context(&self, context: &str) -> Result<ConnectionStatus, AppError> {
+        let context = context.trim();
+        if context.is_empty() {
+            return Err(ErrorCode::CommandInvalid.into());
+        }
+        if self.inner.shutting_down.load(Ordering::SeqCst) {
+            return Err(ErrorCode::Cancelled.into());
+        }
+
+        let generation = self.next_generation();
+        let token = CancellationToken::new();
+        let previous_monitor;
+        {
+            let mut state = self.inner.state.lock().await;
+            if let Some(previous) = state.connection.take() {
+                previous.cancel.cancel();
+            }
+            if let Some(previous) = state.pending_token.take() {
+                previous.cancel();
+            }
+            previous_monitor = state.monitor.take();
+            state.pending_token = Some(token.clone());
+            state.status = ConnectionStatus::Connecting {
+                context: context.to_string(),
+            };
+        }
+        self.emit_status(&ConnectionStatus::Connecting {
+            context: context.to_string(),
+        });
+        if let Some(handle) = previous_monitor {
+            handle.abort();
+            let _ = handle.await;
+        }
+
+        let result = self.perform_connect(context, generation, &token).await;
+        let is_current =
+            || self.generation() == generation && !self.inner.shutting_down.load(Ordering::SeqCst);
+
+        match result {
+            Ok(connection) => {
+                if !is_current() {
+                    return Err(ErrorCode::Cancelled.into());
+                }
+                let status = ConnectionStatus::Connected {
+                    context: context.to_string(),
+                    namespace: connection.namespace.clone(),
+                };
+                let monitor_handle;
+                {
+                    let mut state = self.inner.state.lock().await;
+                    if self.generation() != generation {
+                        return Err(ErrorCode::Cancelled.into());
+                    }
+                    state.pending_token = None;
+                    state.connection = Some(ActiveConnection {
+                        generation,
+                        context: context.to_string(),
+                        namespace: connection.namespace.clone(),
+                        client: connection.client.clone(),
+                        cancel: token.clone(),
+                    });
+                    state.status = status.clone();
+                    let manager = self.clone();
+                    let monitor_context = context.to_string();
+                    let monitor_namespace = connection.namespace.clone();
+                    let monitor_token = token.clone();
+                    let client = connection.client;
+                    let guard = LiveTaskGuard::new(self.inner.clone());
+                    monitor_handle = tokio::spawn(async move {
+                        let _guard = guard;
+                        manager
+                            .monitor_connection(
+                                monitor_context,
+                                monitor_namespace,
+                                generation,
+                                client,
+                                monitor_token,
+                            )
+                            .await;
+                    });
+                    state.monitor = Some(monitor_handle);
+                }
+                self.emit_status(&status);
+                Ok(status)
+            }
+            Err(error) => {
+                if error.code == ErrorCode::Cancelled || !is_current() {
+                    return Err(ErrorCode::Cancelled.into());
+                }
+                let status = ConnectionStatus::Error {
+                    context: Some(context.to_string()),
+                    error: error.clone(),
+                };
+                {
+                    let mut state = self.inner.state.lock().await;
+                    if self.generation() != generation {
+                        return Err(ErrorCode::Cancelled.into());
+                    }
+                    state.pending_token = None;
+                    state.connection = None;
+                    state.status = status.clone();
+                }
+                self.emit_status(&status);
+                Err(error)
+            }
+        }
+    }
+
+    async fn perform_connect(
+        &self,
+        context: &str,
+        _generation: u64,
+        token: &CancellationToken,
+    ) -> Result<crate::kubeconfig::ClientConnection, AppError> {
+        let paths = self.kubeconfig_paths();
+        let timeout = self.inner.config.request_timeout;
+        let operation = async {
+            let connection = build_client(&paths, context, timeout).await?;
+            connection
+                .client
+                .apiserver_version()
+                .await
+                .map_err(|error| classify_kube_error(&error))?;
+            Ok(connection)
+        };
+        tokio::select! {
+            _ = token.cancelled() => Err(ErrorCode::Cancelled.into()),
+            result = tokio::time::timeout(timeout, operation) => match result {
+                Err(_) => Err(ErrorCode::OperationTimeout.into()),
+                Ok(inner) => inner,
+            },
+        }
+    }
+
+    async fn monitor_connection(
+        &self,
+        context: String,
+        namespace: String,
+        generation: u64,
+        initial_client: Client,
+        token: CancellationToken,
+    ) {
+        let mut client = initial_client;
+        let interval = self.inner.config.health_check_interval;
+        let timeout = self.inner.config.request_timeout;
+        loop {
+            tokio::select! {
+                _ = token.cancelled() => return,
+                _ = tokio::time::sleep(interval) => {}
+            }
+            if token.is_cancelled() || self.generation() != generation {
+                return;
+            }
+            let health = tokio::select! {
+                _ = token.cancelled() => return,
+                result = tokio::time::timeout(timeout, client.apiserver_version()) => result,
+            };
+            if let Ok(Ok(_)) = health {
+                continue;
+            }
+
+            // Established connection failed: enter exponential backoff/reconnect loop.
+            let mut attempt: u32 = 0;
+            loop {
+                if token.is_cancelled() || self.generation() != generation {
+                    return;
+                }
+                attempt = attempt.saturating_add(1);
+                if !self
+                    .set_status_if_current(
+                        generation,
+                        ConnectionStatus::Reconnecting {
+                            context: context.clone(),
+                            namespace: namespace.clone(),
+                            attempt,
+                        },
+                    )
+                    .await
+                {
+                    return;
+                }
+                let delay = self.backoff_delay(attempt);
+                tokio::select! {
+                    _ = token.cancelled() => return,
+                    _ = tokio::time::sleep(delay) => {}
+                }
+                if token.is_cancelled() || self.generation() != generation {
+                    return;
+                }
+                let paths = self.kubeconfig_paths();
+                let reconnect = async {
+                    let connection = build_client(&paths, &context, timeout).await?;
+                    connection
+                        .client
+                        .apiserver_version()
+                        .await
+                        .map_err(|error| classify_kube_error(&error))?;
+                    Ok::<_, AppError>(connection)
+                };
+                let outcome = tokio::select! {
+                    _ = token.cancelled() => return,
+                    result = tokio::time::timeout(timeout, reconnect) => match result {
+                        Err(_) => Err(ErrorCode::OperationTimeout.into()),
+                        Ok(inner) => inner,
+                    },
+                };
+                match outcome {
+                    Ok(connection) => {
+                        if token.is_cancelled() || self.generation() != generation {
+                            return;
+                        }
+                        client = connection.client.clone();
+                        let status = ConnectionStatus::Connected {
+                            context: context.clone(),
+                            namespace: namespace.clone(),
+                        };
+                        let updated;
+                        {
+                            let mut state = self.inner.state.lock().await;
+                            updated = self.generation() == generation
+                                && state
+                                    .connection
+                                    .as_ref()
+                                    .is_some_and(|conn| conn.generation == generation);
+                            if updated {
+                                if let Some(conn) = state.connection.as_mut() {
+                                    conn.client = connection.client;
+                                }
+                                state.status = status.clone();
+                            }
+                        }
+                        if !updated {
+                            return;
+                        }
+                        self.emit_status(&status);
+                        break;
+                    }
+                    Err(_) => continue,
+                }
+            }
+        }
+    }
+
+    fn backoff_delay(&self, attempt: u32) -> Duration {
+        let base_ms = self.inner.config.backoff_base.as_millis() as u64;
+        let max_ms = self.inner.config.backoff_max.as_millis() as u64;
+        let exponent = attempt.saturating_sub(1).min(31);
+        let multiplier = 1u64.checked_shl(exponent).unwrap_or(u64::MAX);
+        let delay_ms = base_ms.saturating_mul(multiplier).min(max_ms);
+        Duration::from_millis(delay_ms)
+    }
+
+    async fn set_status_if_current(&self, generation: u64, status: ConnectionStatus) -> bool {
+        {
+            let mut state = self.inner.state.lock().await;
+            if self.generation() != generation
+                || !state
+                    .connection
+                    .as_ref()
+                    .is_some_and(|conn| conn.generation == generation)
+            {
+                return false;
+            }
+            state.status = status.clone();
+        }
+        self.emit_status(&status);
+        true
+    }
+
+    pub async fn disconnect_context(&self) -> ConnectionStatus {
+        self.inner.generation.fetch_add(1, Ordering::SeqCst);
+        let (connection, pending, monitor) = {
+            let mut state = self.inner.state.lock().await;
+            let connection = state.connection.take();
+            let pending = state.pending_token.take();
+            let monitor = state.monitor.take();
+            state.status = ConnectionStatus::Disconnected;
+            (connection, pending, monitor)
+        };
+        if let Some(connection) = connection {
+            connection.cancel.cancel();
+            drop(connection);
+        }
+        if let Some(pending) = pending {
+            pending.cancel();
+        }
+        if let Some(handle) = monitor {
+            handle.abort();
+            let _ = handle.await;
+        }
+        self.emit_status(&ConnectionStatus::Disconnected);
+        self.wait_for_idle().await;
+        ConnectionStatus::Disconnected
+    }
+
+    pub async fn list_namespaces(&self) -> Result<NamespacesPayload, AppError> {
+        let (client, context, namespace, token, generation) = {
+            let state = self.inner.state.lock().await;
+            let connection = state.connection.as_ref().ok_or(ErrorCode::NotConnected)?;
+            (
+                connection.client.clone(),
+                connection.context.clone(),
+                connection.namespace.clone(),
+                connection.cancel.clone(),
+                connection.generation,
+            )
+        };
+        if token.is_cancelled() || self.generation() != generation {
+            return Err(ErrorCode::Cancelled.into());
+        }
+        let api: Api<Namespace> = Api::all(client);
+        let timeout = self.inner.config.request_timeout;
+        let params = ListParams::default();
+        let result = tokio::select! {
+            _ = token.cancelled() => return Err(ErrorCode::Cancelled.into()),
+            result = tokio::time::timeout(timeout, api.list(&params)) => match result {
+                Err(_) => Err(ErrorCode::OperationTimeout.into()),
+                Ok(Ok(list)) => Ok(list),
+                Ok(Err(error)) => Err(classify_kube_error(&error)),
+            },
+        };
+        if token.is_cancelled() || self.generation() != generation {
+            return Err(ErrorCode::Cancelled.into());
+        }
+        let list = result?;
+        let mut namespaces: Vec<NamespaceSummary> = list
+            .items
+            .into_iter()
+            .filter_map(|namespace| {
+                let name = namespace.metadata.name?;
+                let status = namespace
+                    .status
+                    .and_then(|status| status.phase)
+                    .filter(|phase| !phase.is_empty());
+                Some(NamespaceSummary { name, status })
+            })
+            .collect();
+        namespaces.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(NamespacesPayload {
+            context,
+            namespace,
+            namespaces,
+        })
+    }
+
+    pub async fn switch_namespace(&self, namespace: &str) -> Result<ConnectionStatus, AppError> {
+        let namespace = validate_namespace(namespace)?;
+        let (client, context, token, generation) = {
+            let state = self.inner.state.lock().await;
+            let connection = state.connection.as_ref().ok_or(ErrorCode::NotConnected)?;
+            (
+                connection.client.clone(),
+                connection.context.clone(),
+                connection.cancel.clone(),
+                connection.generation,
+            )
+        };
+        if token.is_cancelled() || self.generation() != generation {
+            return Err(ErrorCode::Cancelled.into());
+        }
+        let api: Api<Namespace> = Api::all(client);
+        let timeout = self.inner.config.request_timeout;
+        let lookup = api.get(&namespace);
+        let result = tokio::select! {
+            _ = token.cancelled() => return Err(ErrorCode::Cancelled.into()),
+            result = tokio::time::timeout(timeout, lookup) => match result {
+                Err(_) => Err(ErrorCode::OperationTimeout.into()),
+                Ok(Ok(_)) => Ok(()),
+                Ok(Err(error)) => Err(match &error {
+                    kube::Error::Api(status) if status.code == 404 => ErrorCode::NamespaceNotFound.into(),
+                    _ => classify_kube_error(&error),
+                }),
+            },
+        };
+        if token.is_cancelled() || self.generation() != generation {
+            return Err(ErrorCode::Cancelled.into());
+        }
+        result?;
+        let status = ConnectionStatus::Connected {
+            context: context.clone(),
+            namespace: namespace.clone(),
+        };
+        let updated = {
+            let mut state = self.inner.state.lock().await;
+            let updated = self.generation() == generation
+                && state
+                    .connection
+                    .as_ref()
+                    .is_some_and(|conn| conn.generation == generation);
+            if updated {
+                if let Some(connection) = state.connection.as_mut() {
+                    connection.namespace = namespace;
+                }
+                state.status = status.clone();
+            }
+            updated
+        };
+        if !updated {
+            return Err(ErrorCode::Cancelled.into());
+        }
+        self.emit_status(&status);
+        Ok(status)
+    }
+
+    /// Cancel all owned work, drop clients, and wait for spawned tasks to exit.
+    pub async fn shutdown(&self) {
+        self.inner.shutting_down.store(true, Ordering::SeqCst);
+        self.disconnect_context().await;
+    }
+
+    async fn wait_for_idle(&self) {
+        for _ in 0..500 {
+            if self.live_task_count() == 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+pub fn validate_namespace(input: &str) -> Result<String, AppError> {
+    let namespace = input.trim();
+    if namespace.is_empty() || namespace.len() > 63 {
+        return Err(ErrorCode::CommandInvalid.into());
+    }
+    let bytes = namespace.as_bytes();
+    let valid_start_end = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    let valid_middle = |byte: u8| valid_start_end(byte) || byte == b'-';
+    if !valid_start_end(bytes[0])
+        || !valid_start_end(bytes[bytes.len() - 1])
+        || !bytes.iter().all(|byte| valid_middle(*byte))
+    {
+        return Err(ErrorCode::CommandInvalid.into());
+    }
+    Ok(namespace.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{
+        event_log, kubeconfig_yaml, start_fake_api, temp_dir, FakeApiState, SECRET_SERVER_MARKER,
+    };
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    const SECRET_TOKEN: &str = "AZH636_SECRET_TOKEN_MARKER";
+    const SECRET_KEY: &str = "AZH636_SECRET_CLIENT_KEY_MARKER";
+
+    fn test_config(paths: Vec<PathBuf>) -> ManagerConfig {
+        ManagerConfig {
+            request_timeout: Duration::from_millis(500),
+            health_check_interval: Duration::from_secs(60),
+            backoff_base: Duration::from_millis(20),
+            backoff_max: Duration::from_millis(80),
+            reload_debounce: Duration::from_millis(50),
+            kubeconfig_paths: Some(paths),
+        }
+    }
+
+    struct Fixture {
+        _dir: crate::test_support::TempDir,
+        path: PathBuf,
+        _server_a: crate::test_support::FakeApi,
+        _server_b: crate::test_support::FakeApi,
+    }
+
+    async fn fixture() -> Fixture {
+        let dir = temp_dir("manager");
+        let server_a = start_fake_api(Arc::new(StdMutex::new(FakeApiState::default()))).await;
+        let server_b = start_fake_api(Arc::new(StdMutex::new(FakeApiState {
+            namespaces: vec![
+                ("alpha".to_string(), Some("Active".to_string())),
+                ("beta".to_string(), Some("Active".to_string())),
+            ],
+            ..Default::default()
+        })))
+        .await;
+        let path = dir.path().join("config.yaml");
+        let yaml = kubeconfig_yaml(
+            "ctx-a",
+            &[
+                (
+                    "ctx-a",
+                    "cluster-a",
+                    &format!("http://{}", server_a.addr),
+                    Some("team-a"),
+                ),
+                (
+                    "ctx-b",
+                    "cluster-b",
+                    &format!("https://user:pass@{}", server_b.addr),
+                    None,
+                ),
+            ],
+            SECRET_TOKEN,
+        );
+        std::fs::write(&path, yaml).unwrap();
+        Fixture {
+            _dir: dir,
+            path,
+            _server_a: server_a,
+            _server_b: server_b,
+        }
+    }
+
+    fn assert_safe_json(log: &crate::test_support::EventLog) {
+        let text = serde_json::to_string(&log.snapshot()).unwrap();
+        assert!(!text.contains(SECRET_TOKEN));
+        assert!(!text.contains(SECRET_KEY));
+        assert!(!text.contains("AZH636_SECRET_CERT_MARKER"));
+        assert!(!text.contains(SECRET_SERVER_MARKER));
+        assert!(!text.contains("password"));
+    }
+
+    #[tokio::test]
+    async fn lists_contexts_with_safe_metadata_and_sorted_order() {
+        let f = fixture().await;
+        let yaml = std::fs::read_to_string(&f.path).unwrap()
+            + "    client-key-data: AZH636_SECRET_CLIENT_KEY_MARKER\n    client-certificate-data: AZH636_SECRET_CERT_MARKER\n";
+        std::fs::write(&f.path, yaml).unwrap();
+        let (log, sink) = event_log();
+        let manager = ClusterManager::new(test_config(vec![f.path.clone()]), sink);
+
+        let payload = manager.list_contexts().await.unwrap();
+        assert_eq!(payload.current_context.as_deref(), Some("ctx-a"));
+        assert_eq!(payload.contexts.len(), 2);
+        assert_eq!(payload.contexts[0].name, "ctx-a");
+        assert_eq!(payload.contexts[1].name, "ctx-b");
+        assert_eq!(payload.contexts[0].namespace.as_deref(), Some("team-a"));
+        assert!(payload.contexts[0].is_current);
+        assert_eq!(payload.contexts[1].namespace, None);
+        assert!(!payload.contexts[1].is_current);
+        assert!(!payload.contexts[0].server.contains("secret"));
+        assert!(!payload.contexts[0].server.contains('#'));
+        assert!(!payload.contexts[1].server.contains("user"));
+        assert!(!payload.contexts[1].server.contains("pass"));
+        let json = serde_json::to_string(&payload).unwrap();
+        assert!(!json.contains(SECRET_TOKEN));
+        assert!(!json.contains(SECRET_KEY));
+        assert!(!json.contains("user"));
+        assert_safe_json(&log);
+    }
+
+    #[tokio::test]
+    async fn connects_lists_namespaces_switches_and_disconnects() {
+        let f = fixture().await;
+        let (log, sink) = event_log();
+        let manager = ClusterManager::new(test_config(vec![f.path.clone()]), sink);
+
+        let connected = manager.connect_context("ctx-a").await.unwrap();
+        assert_eq!(
+            connected,
+            ConnectionStatus::Connected {
+                context: "ctx-a".to_string(),
+                namespace: "team-a".to_string(),
+            }
+        );
+        assert_eq!(manager.connection_status().await, connected);
+        let statuses = log.statuses();
+        assert!(matches!(
+            statuses.first(),
+            Some(ConnectionStatus::Connecting { context }) if context == "ctx-a"
+        ));
+        assert_eq!(statuses.last(), Some(&connected));
+
+        let namespaces = manager.list_namespaces().await.unwrap();
+        assert_eq!(namespaces.context, "ctx-a");
+        assert_eq!(namespaces.namespace, "team-a");
+        let names: Vec<_> = namespaces
+            .namespaces
+            .iter()
+            .map(|ns| ns.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["default", "kube-system", "team-a", "team-b"]);
+        assert_eq!(namespaces.namespaces[0].status.as_deref(), Some("Active"));
+        assert_eq!(
+            namespaces.namespaces[3].status.as_deref(),
+            Some("Terminating")
+        );
+
+        let switched = manager.switch_namespace("team-b").await.unwrap();
+        assert_eq!(
+            switched,
+            ConnectionStatus::Connected {
+                context: "ctx-a".to_string(),
+                namespace: "team-b".to_string(),
+            }
+        );
+        assert_eq!(manager.list_namespaces().await.unwrap().namespace, "team-b");
+        assert_eq!(log.statuses().last(), Some(&switched));
+
+        let missing = manager
+            .switch_namespace("does-not-exist")
+            .await
+            .unwrap_err();
+        assert_eq!(missing.code, ErrorCode::NamespaceNotFound);
+        assert_eq!(manager.list_namespaces().await.unwrap().namespace, "team-b");
+
+        for invalid in [
+            "",
+            "   ",
+            "Bad_Name",
+            "-bad",
+            "bad-",
+            "a.b",
+            &"a".repeat(64),
+        ] {
+            let error = manager.switch_namespace(invalid).await.unwrap_err();
+            assert_eq!(error.code, ErrorCode::CommandInvalid, "input {invalid:?}");
+        }
+        let blank_context = manager.connect_context("   ").await.unwrap_err();
+        assert_eq!(blank_context.code, ErrorCode::CommandInvalid);
+
+        let disconnected = manager.disconnect_context().await;
+        assert_eq!(disconnected, ConnectionStatus::Disconnected);
+        assert_eq!(manager.live_task_count(), 0);
+        assert_eq!(
+            manager.list_namespaces().await.unwrap_err().code,
+            ErrorCode::NotConnected
+        );
+        assert_eq!(
+            manager.switch_namespace("default").await.unwrap_err().code,
+            ErrorCode::NotConnected
+        );
+        assert_eq!(log.statuses().last(), Some(&ConnectionStatus::Disconnected));
+        // Idempotent when already disconnected.
+        assert_eq!(
+            manager.disconnect_context().await,
+            ConnectionStatus::Disconnected
+        );
+
+        let unknown = manager
+            .connect_context("no-such-context")
+            .await
+            .unwrap_err();
+        assert_eq!(unknown.code, ErrorCode::ContextNotFound);
+        assert!(matches!(
+            manager.connection_status().await,
+            ConnectionStatus::Error {
+                context: Some(_),
+                ..
+            }
+        ));
+        assert_eq!(manager.live_task_count(), 0);
+        assert_safe_json(&log);
+    }
+
+    #[tokio::test]
+    async fn failed_connect_maps_auth_and_timeout_without_leaking_server_errors() {
+        let dir = temp_dir("manager-errors");
+        let auth_state = Arc::new(StdMutex::new(FakeApiState {
+            version_status: 401,
+            ..Default::default()
+        }));
+        let auth_server = start_fake_api(auth_state).await;
+        let slow_state = Arc::new(StdMutex::new(FakeApiState {
+            version_delay_ms: 1000,
+            ..Default::default()
+        }));
+        let slow_server = start_fake_api(slow_state).await;
+        let path = dir.path().join("config.yaml");
+        std::fs::write(
+            &path,
+            kubeconfig_yaml(
+                "auth",
+                &[
+                    (
+                        "auth",
+                        "cluster-auth",
+                        &format!("http://{}", auth_server.addr),
+                        None,
+                    ),
+                    (
+                        "slow",
+                        "cluster-slow",
+                        &format!("http://{}", slow_server.addr),
+                        None,
+                    ),
+                ],
+                SECRET_TOKEN,
+            ),
+        )
+        .unwrap();
+        let (log, sink) = event_log();
+        let mut config = test_config(vec![path]);
+        config.request_timeout = Duration::from_millis(150);
+        let manager = ClusterManager::new(config, sink);
+
+        let error = manager.connect_context("auth").await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::AuthExpired);
+        assert!(matches!(
+            manager.connection_status().await,
+            ConnectionStatus::Error {
+                context: Some(ref context),
+                ref error,
+            } if context == "auth" && error.code == ErrorCode::AuthExpired
+        ));
+
+        let error = manager.connect_context("slow").await.unwrap_err();
+        assert!(matches!(
+            error.code,
+            ErrorCode::OperationTimeout | ErrorCode::ApiUnreachable
+        ));
+        assert_eq!(manager.live_task_count(), 0);
+        assert!(!LogContains(&log).contains(SECRET_SERVER_MARKER));
+        assert_safe_json(&log);
+    }
+
+    struct LogContains<'a>(&'a crate::test_support::EventLog);
+    impl LogContains<'_> {
+        fn contains(&self, marker: &str) -> bool {
+            serde_json::to_string(&self.0.snapshot())
+                .unwrap()
+                .contains(marker)
+        }
+    }
+
+    #[tokio::test]
+    async fn switching_context_cancels_inflight_namespace_list() {
+        let f = fixture().await;
+        let slow_state = Arc::new(StdMutex::new(FakeApiState {
+            namespaces_delay_ms: 800,
+            ..Default::default()
+        }));
+        let slow_server = start_fake_api(slow_state.clone()).await;
+        let dir = temp_dir("manager-cancel");
+        let path = dir.path().join("config.yaml");
+        std::fs::write(
+            &path,
+            kubeconfig_yaml(
+                "ctx-a",
+                &[
+                    (
+                        "ctx-a",
+                        "cluster-a",
+                        &format!("http://{}", slow_server.addr),
+                        Some("team-a"),
+                    ),
+                    (
+                        "ctx-b",
+                        "cluster-b",
+                        &format!("http://{}", f._server_b.addr),
+                        None,
+                    ),
+                ],
+                SECRET_TOKEN,
+            ),
+        )
+        .unwrap();
+        let (log, sink) = event_log();
+        let mut config = test_config(vec![path]);
+        config.request_timeout = Duration::from_secs(3);
+        let manager = ClusterManager::new(config, sink);
+        manager.connect_context("ctx-a").await.unwrap();
+
+        let manager_clone = manager.clone();
+        let in_flight = tokio::spawn(async move { manager_clone.list_namespaces().await });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while slow_state.lock().unwrap().namespaces_hits == 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "list request never started"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        let connected = manager.connect_context("ctx-b").await.unwrap();
+        assert_eq!(
+            connected,
+            ConnectionStatus::Connected {
+                context: "ctx-b".to_string(),
+                namespace: "default".to_string(),
+            }
+        );
+        let stale = in_flight.await.unwrap();
+        assert_eq!(stale.unwrap_err().code, ErrorCode::Cancelled);
+
+        let namespaces = manager.list_namespaces().await.unwrap();
+        assert_eq!(namespaces.context, "ctx-b");
+        assert_eq!(namespaces.namespace, "default");
+        let names: Vec<_> = namespaces
+            .namespaces
+            .iter()
+            .map(|ns| ns.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["alpha", "beta"]);
+        assert_eq!(log.statuses().last(), Some(&connected));
+        assert_safe_json(&log);
+        manager.disconnect_context().await;
+        assert_eq!(manager.live_task_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn reconnects_with_backoff_after_established_connection_failure() {
+        let dir = temp_dir("manager-reconnect");
+        let state = Arc::new(StdMutex::new(FakeApiState::default()));
+        let server = start_fake_api(state.clone()).await;
+        let path = dir.path().join("config.yaml");
+        std::fs::write(
+            &path,
+            kubeconfig_yaml(
+                "ctx",
+                &[("ctx", "cluster", &format!("http://{}", server.addr), None)],
+                SECRET_TOKEN,
+            ),
+        )
+        .unwrap();
+        let (log, sink) = event_log();
+        let mut config = test_config(vec![path]);
+        config.request_timeout = Duration::from_millis(300);
+        config.health_check_interval = Duration::from_millis(40);
+        config.backoff_base = Duration::from_millis(30);
+        config.backoff_max = Duration::from_millis(90);
+        let manager = ClusterManager::new(config, sink);
+        manager.connect_context("ctx").await.unwrap();
+        assert_eq!(manager.live_task_count(), 1);
+        let initial_status_count = log.statuses().len();
+
+        state.lock().unwrap().version_status = 503;
+        let reconnecting = log
+            .wait_for_statuses(Duration::from_secs(2), |statuses| {
+                statuses[initial_status_count..]
+                    .iter()
+                    .any(|status| matches!(status, ConnectionStatus::Reconnecting { .. }))
+            })
+            .await;
+        assert!(matches!(
+            reconnecting,
+            ConnectionStatus::Reconnecting { ref context, ref namespace, attempt: 1 }
+                if context == "ctx" && namespace == "default"
+        ));
+        let second = log
+            .wait_for_statuses(Duration::from_secs(2), |statuses| {
+                statuses[initial_status_count..].iter().any(|status| {
+                    matches!(status, ConnectionStatus::Reconnecting { attempt: 2, .. })
+                })
+            })
+            .await;
+        assert!(matches!(
+            second,
+            ConnectionStatus::Reconnecting { attempt: 2, .. }
+        ));
+        assert_eq!(manager.live_task_count(), 1);
+
+        state.lock().unwrap().version_status = 200;
+        let recovered = log
+            .wait_for_statuses(Duration::from_secs(3), |statuses| {
+                let tail = &statuses[initial_status_count..];
+                let last_reconnecting = tail
+                    .iter()
+                    .rposition(|status| matches!(status, ConnectionStatus::Reconnecting { .. }));
+                match last_reconnecting {
+                    Some(index) => tail[index + 1..]
+                        .iter()
+                        .any(|status| matches!(status, ConnectionStatus::Connected { .. })),
+                    None => false,
+                }
+            })
+            .await;
+        assert!(matches!(
+            recovered,
+            ConnectionStatus::Connected { ref context, ref namespace }
+                if context == "ctx" && namespace == "default"
+        ));
+        assert_eq!(manager.connection_status().await, recovered);
+        assert_eq!(manager.list_namespaces().await.unwrap().context, "ctx");
+
+        manager.shutdown().await;
+        assert_eq!(manager.live_task_count(), 0);
+        assert_eq!(log.statuses().last(), Some(&ConnectionStatus::Disconnected));
+        assert_safe_json(&log);
+    }
+
+    #[tokio::test]
+    async fn shutdown_is_clean_and_emits_disconnected() {
+        let f = fixture().await;
+        let (log, sink) = event_log();
+        let manager = ClusterManager::new(test_config(vec![f.path.clone()]), sink);
+        manager.connect_context("ctx-a").await.unwrap();
+        assert_eq!(manager.live_task_count(), 1);
+
+        manager.shutdown().await;
+        assert_eq!(manager.live_task_count(), 0);
+        assert_eq!(
+            manager.connection_status().await,
+            ConnectionStatus::Disconnected
+        );
+        assert_eq!(log.statuses().last(), Some(&ConnectionStatus::Disconnected));
+        assert_eq!(
+            manager.list_namespaces().await.unwrap_err().code,
+            ErrorCode::NotConnected
+        );
+        // Shutdown is idempotent and does not leave tasks behind.
+        manager.shutdown().await;
+        assert_eq!(manager.live_task_count(), 0);
+        assert_eq!(
+            manager.connect_context("ctx-a").await.unwrap_err().code,
+            ErrorCode::Cancelled
+        );
+        assert_safe_json(&log);
+    }
+}

@@ -20,7 +20,16 @@
 │   ├── capabilities/         allowlisted main-window permissions
 │   ├── icons/                application icons
 │   ├── src/main.rs           desktop binary entrypoint
-│   ├── src/lib.rs            Tauri builder and `app_info` command
+│   ├── src/lib.rs            Tauri builder, managed ClusterManager, watcher lifecycle, commands
+│   ├── src/commands.rs       typed Tauri command wrappers
+│   ├── src/manager.rs        ClusterManager connection/namespace/reconnect lifecycle
+│   ├── src/kubeconfig.rs     kubeconfig discovery/merge and safe context extraction
+│   ├── src/watcher.rs        notify kubeconfig file watcher and debounced reload
+│   ├── src/types.rs          renderer-safe IPC payloads and ConnectionStatus
+│   ├── src/errors.rs         stable ErrorCode/AppError mapping
+│   ├── src/test_support.rs   test-only temp fixtures and fake HTTP/TLS API servers
+│   ├── tests/live_minikube.rs ignored workstation minikube acceptance test
+│   ├── tests/fixtures/       local TLS test certificate fixtures
 │   ├── Cargo.toml            Rust package manifest
 │   ├── Cargo.lock            locked Rust dependency graph
 │   └── tauri.conf.json       Tauri v2 project configuration
@@ -50,6 +59,9 @@ make lint       # npm --prefix frontend run lint
 make rust-check # cargo fmt --check + cargo clippy -D warnings
 make rust-test  # cargo test
 ```
+
+- Default `cargo test` runs the Rust unit tests with temp kubeconfig fixtures and local fake API/TLS servers; it needs no Kubernetes cluster. The live acceptance test is ignored by default and runs only on a workstation with local `minikube` (`kubectl config current-context` = `minikube`):
+  `cargo test --manifest-path src-tauri/Cargo.toml --test live_minikube minikube_contexts_connect_and_namespaces -- --ignored --nocapture`.
 
 A Tauri build writes the platform executable under `src-tauri/target/` (on Windows: `src-tauri/target/release/nala-infr.exe`). `src-tauri/target/`, `src-tauri/gen/`, `node_modules/`, `frontend/node_modules/`, `frontend/dist/*` except `.gitkeep`, and local logs are ignored.
 
