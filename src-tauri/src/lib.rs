@@ -7,6 +7,7 @@ pub mod commands;
 pub mod errors;
 pub mod kubeconfig;
 pub mod manager;
+pub mod resource_store;
 pub mod types;
 pub mod watcher;
 
@@ -61,7 +62,8 @@ pub fn run() {
             commands::disconnect_context,
             commands::connection_status,
             commands::list_namespaces,
-            commands::switch_namespace
+            commands::switch_namespace,
+            commands::get_resource_snapshot
         ])
         .build(tauri::generate_context!())
         .expect("error while building Nala Infr");

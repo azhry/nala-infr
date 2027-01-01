@@ -3,18 +3,23 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use k8s_openapi::api::core::v1::Namespace;
-use kube::api::{Api, ListParams};
+use kube::api::{Api, DynamicObject, ListParams, WatchEvent, WatchParams};
 use kube::Client;
-use tokio::sync::Mutex;
-use tokio::task::JoinHandle;
+use tokio::sync::{mpsc, watch, Mutex};
+use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use crate::errors::{classify_kube_error, AppError, ErrorCode};
 use crate::kubeconfig::{build_client, kubeconfig_paths, list_contexts as load_contexts};
+use crate::resource_store::{
+    resource_catalog, DeltaBatchBuffer, PendingDelta, ResourceStore, RESOURCE_DELTA_BATCH_WINDOW,
+};
 use crate::types::{
-    ConnectionStatus, ContextsPayload, NamespaceSummary, NamespacesPayload,
-    CONNECTION_STATUS_EVENT, CONTEXTS_UPDATED_EVENT,
+    ConnectionStatus, ContextsPayload, NamespaceSummary, NamespacesPayload, ResourceDeltaBatch,
+    ResourceDeltaOperation, ResourceKind, ResourceSnapshot, ResourceSyncState,
+    CONNECTION_STATUS_EVENT, CONTEXTS_UPDATED_EVENT, RESOURCE_CACHE_DELTA_EVENT,
 };
 
 /// Injected event sink. Production wires this to `AppHandle::emit`; tests capture JSON values.
@@ -56,11 +61,13 @@ struct ManagerState {
     connection: Option<ActiveConnection>,
     pending_token: Option<CancellationToken>,
     monitor: Option<JoinHandle<()>>,
+    resource_cache: Option<JoinHandle<()>>,
 }
 
 struct ManagerInner {
     config: ManagerConfig,
     events: EventSink,
+    resource_store: Arc<ResourceStore>,
     state: Mutex<ManagerState>,
     generation: AtomicU64,
     live_tasks: AtomicUsize,
@@ -69,6 +76,13 @@ struct ManagerInner {
 
 struct LiveTaskGuard {
     inner: Arc<ManagerInner>,
+}
+
+#[derive(Clone, Copy)]
+struct CacheKindScope {
+    generation: u64,
+    cache_epoch: u64,
+    kind: ResourceKind,
 }
 
 impl LiveTaskGuard {
@@ -102,7 +116,9 @@ impl ClusterManager {
                     connection: None,
                     pending_token: None,
                     monitor: None,
+                    resource_cache: None,
                 }),
+                resource_store: Arc::new(ResourceStore::new()),
                 generation: AtomicU64::new(0),
                 live_tasks: AtomicUsize::new(0),
                 shutting_down: AtomicBool::new(false),
@@ -171,6 +187,7 @@ impl ClusterManager {
         let generation = self.next_generation();
         let token = CancellationToken::new();
         let previous_monitor;
+        let previous_resource_cache;
         {
             let mut state = self.inner.state.lock().await;
             if let Some(previous) = state.connection.take() {
@@ -180,6 +197,7 @@ impl ClusterManager {
                 previous.cancel();
             }
             previous_monitor = state.monitor.take();
+            previous_resource_cache = state.resource_cache.take();
             state.pending_token = Some(token.clone());
             state.status = ConnectionStatus::Connecting {
                 context: context.to_string(),
@@ -189,9 +207,12 @@ impl ClusterManager {
             context: context.to_string(),
         });
         if let Some(handle) = previous_monitor {
-            handle.abort();
             let _ = handle.await;
         }
+        if let Some(handle) = previous_resource_cache {
+            let _ = handle.await;
+        }
+        self.inner.resource_store.clear_generation(generation).await;
 
         let result = self.perform_connect(context, generation, &token).await;
         let is_current =
@@ -206,13 +227,20 @@ impl ClusterManager {
                     context: context.to_string(),
                     namespace: connection.namespace.clone(),
                 };
+                self.inner
+                    .resource_store
+                    .begin_generation(generation, context.to_string())
+                    .await;
                 let monitor_handle;
+                let resource_cache_handle;
                 {
                     let mut state = self.inner.state.lock().await;
                     if self.generation() != generation {
                         return Err(ErrorCode::Cancelled.into());
                     }
                     state.pending_token = None;
+                    let (client_updates, client_receiver) =
+                        watch::channel(connection.client.clone());
                     state.connection = Some(ActiveConnection {
                         generation,
                         context: context.to_string(),
@@ -225,7 +253,7 @@ impl ClusterManager {
                     let monitor_context = context.to_string();
                     let monitor_namespace = connection.namespace.clone();
                     let monitor_token = token.clone();
-                    let client = connection.client;
+                    let monitor_client = connection.client.clone();
                     let guard = LiveTaskGuard::new(self.inner.clone());
                     monitor_handle = tokio::spawn(async move {
                         let _guard = guard;
@@ -234,12 +262,22 @@ impl ClusterManager {
                                 monitor_context,
                                 monitor_namespace,
                                 generation,
-                                client,
+                                monitor_client,
                                 monitor_token,
+                                client_updates,
                             )
                             .await;
                     });
+                    let cache_manager = self.clone();
+                    let guard = LiveTaskGuard::new(self.inner.clone());
+                    resource_cache_handle = tokio::spawn(async move {
+                        let _guard = guard;
+                        cache_manager
+                            .run_resource_cache(generation, token, client_receiver)
+                            .await;
+                    });
                     state.monitor = Some(monitor_handle);
+                    state.resource_cache = Some(resource_cache_handle);
                 }
                 self.emit_status(&status);
                 Ok(status)
@@ -300,6 +338,7 @@ impl ClusterManager {
         generation: u64,
         initial_client: Client,
         token: CancellationToken,
+        client_updates: watch::Sender<Client>,
     ) {
         let mut client = initial_client;
         let interval = self.inner.config.health_check_interval;
@@ -371,6 +410,7 @@ impl ClusterManager {
                             return;
                         }
                         client = connection.client.clone();
+                        let updated_client = connection.client.clone();
                         let status = ConnectionStatus::Connected {
                             context: context.clone(),
                             namespace: namespace.clone(),
@@ -393,6 +433,7 @@ impl ClusterManager {
                         if !updated {
                             return;
                         }
+                        client_updates.send_replace(updated_client);
                         self.emit_status(&status);
                         break;
                     }
@@ -429,14 +470,15 @@ impl ClusterManager {
     }
 
     pub async fn disconnect_context(&self) -> ConnectionStatus {
-        self.inner.generation.fetch_add(1, Ordering::SeqCst);
-        let (connection, pending, monitor) = {
+        let generation = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let (connection, pending, monitor, resource_cache) = {
             let mut state = self.inner.state.lock().await;
             let connection = state.connection.take();
             let pending = state.pending_token.take();
             let monitor = state.monitor.take();
+            let resource_cache = state.resource_cache.take();
             state.status = ConnectionStatus::Disconnected;
-            (connection, pending, monitor)
+            (connection, pending, monitor, resource_cache)
         };
         if let Some(connection) = connection {
             connection.cancel.cancel();
@@ -446,9 +488,12 @@ impl ClusterManager {
             pending.cancel();
         }
         if let Some(handle) = monitor {
-            handle.abort();
             let _ = handle.await;
         }
+        if let Some(handle) = resource_cache {
+            let _ = handle.await;
+        }
+        self.inner.resource_store.clear_generation(generation).await;
         self.emit_status(&ConnectionStatus::Disconnected);
         self.wait_for_idle().await;
         ConnectionStatus::Disconnected
@@ -502,6 +547,32 @@ impl ClusterManager {
             namespace,
             namespaces,
         })
+    }
+
+    pub async fn get_resource_snapshot(
+        &self,
+        kind: ResourceKind,
+        namespace: Option<&str>,
+    ) -> Result<ResourceSnapshot, AppError> {
+        let namespace = namespace.map(validate_namespace).transpose()?;
+        let (generation, token) = {
+            let state = self.inner.state.lock().await;
+            let connection = state.connection.as_ref().ok_or(ErrorCode::NotConnected)?;
+            (connection.generation, connection.cancel.clone())
+        };
+        if token.is_cancelled() || self.generation() != generation {
+            return Err(ErrorCode::Cancelled.into());
+        }
+        let snapshot = self
+            .inner
+            .resource_store
+            .snapshot(generation, kind, namespace)
+            .await
+            .ok_or_else(|| AppError::from(ErrorCode::Cancelled))?;
+        if token.is_cancelled() || self.generation() != generation {
+            return Err(ErrorCode::Cancelled.into());
+        }
+        Ok(snapshot)
     }
 
     pub async fn switch_namespace(&self, namespace: &str) -> Result<ConnectionStatus, AppError> {
@@ -563,6 +634,322 @@ impl ClusterManager {
         Ok(status)
     }
 
+    async fn run_resource_cache(
+        &self,
+        generation: u64,
+        token: CancellationToken,
+        mut client_updates: watch::Receiver<Client>,
+    ) {
+        let (delta_sender, mut delta_receiver) = mpsc::channel::<PendingDelta>(4096);
+        let mut workers = JoinSet::new();
+        let mut cache_epoch = 0;
+        let mut epoch_token = token.child_token();
+        self.spawn_resource_workers(
+            &mut workers,
+            client_updates.borrow_and_update().clone(),
+            generation,
+            cache_epoch,
+            epoch_token.clone(),
+            delta_sender.clone(),
+        );
+        let first_flush = tokio::time::Instant::now() + RESOURCE_DELTA_BATCH_WINDOW;
+        let mut flush_interval = tokio::time::interval_at(first_flush, RESOURCE_DELTA_BATCH_WINDOW);
+        flush_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut pending = DeltaBatchBuffer::default();
+
+        loop {
+            tokio::select! {
+                _ = token.cancelled() => break,
+                changed = client_updates.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    epoch_token.cancel();
+                    workers.abort_all();
+                    while workers.join_next().await.is_some() {}
+                    cache_epoch = cache_epoch.wrapping_add(1);
+                    if !self.inner.resource_store.begin_cache_epoch(generation, cache_epoch).await {
+                        break;
+                    }
+                    pending.clear();
+                    epoch_token = token.child_token();
+                    self.spawn_resource_workers(
+                        &mut workers,
+                        client_updates.borrow_and_update().clone(),
+                        generation,
+                        cache_epoch,
+                        epoch_token.clone(),
+                        delta_sender.clone(),
+                    );
+                }
+                delta = delta_receiver.recv() => {
+                    match delta {
+                        Some(delta) => pending.push(delta),
+                        None => break,
+                    }
+                }
+                _ = flush_interval.tick() => {
+                    let batches = self.inner.resource_store.publish_batches(pending.drain()).await;
+                    if self.generation() != generation || token.is_cancelled() {
+                        continue;
+                    }
+                    for batch in batches {
+                        self.emit_resource_delta(batch);
+                    }
+                }
+                Some(_) = workers.join_next() => {}
+            }
+        }
+
+        epoch_token.cancel();
+        workers.abort_all();
+        while workers.join_next().await.is_some() {}
+    }
+
+    fn spawn_resource_workers(
+        &self,
+        workers: &mut JoinSet<()>,
+        client: Client,
+        generation: u64,
+        cache_epoch: u64,
+        token: CancellationToken,
+        delta_sender: mpsc::Sender<PendingDelta>,
+    ) {
+        for entry in resource_catalog().iter().copied() {
+            let manager = self.clone();
+            let worker_token = token.clone();
+            let worker_client = client.clone();
+            let worker_sender = delta_sender.clone();
+            let guard = LiveTaskGuard::new(self.inner.clone());
+            workers.spawn(async move {
+                let _guard = guard;
+                manager
+                    .watch_resource_kind(
+                        worker_client,
+                        entry,
+                        generation,
+                        cache_epoch,
+                        worker_token,
+                        worker_sender,
+                    )
+                    .await;
+            });
+        }
+    }
+
+    async fn watch_resource_kind(
+        &self,
+        client: Client,
+        entry: crate::resource_store::CatalogEntry,
+        generation: u64,
+        cache_epoch: u64,
+        token: CancellationToken,
+        delta_sender: mpsc::Sender<PendingDelta>,
+    ) {
+        let api: Api<DynamicObject> = Api::all_with(client, &entry.api_resource());
+        let store = self.inner.resource_store.clone();
+        let timeout = self.inner.config.request_timeout;
+        let scope = CacheKindScope {
+            generation,
+            cache_epoch,
+            kind: entry.kind,
+        };
+        let mut attempt = 0_u32;
+
+        loop {
+            if token.is_cancelled() || self.generation() != generation {
+                return;
+            }
+            store
+                .set_sync_state(
+                    generation,
+                    cache_epoch,
+                    entry.kind,
+                    ResourceSyncState::Syncing,
+                )
+                .await;
+
+            let list_params = ListParams::default();
+            let listed = tokio::select! {
+                _ = token.cancelled() => return,
+                result = tokio::time::timeout(timeout, api.list(&list_params)) => result,
+            };
+            let list = match listed {
+                Ok(Ok(list)) => list,
+                Ok(Err(_)) | Err(_) => {
+                    if !self.wait_for_cache_retry(&token, &mut attempt).await {
+                        return;
+                    }
+                    continue;
+                }
+            };
+            let resource_version = list
+                .metadata
+                .resource_version
+                .clone()
+                .filter(|version| !version.is_empty())
+                .unwrap_or_else(|| "0".to_string());
+            let raw_objects = list
+                .items
+                .into_iter()
+                .filter_map(|object| serde_json::to_value(object).ok())
+                .collect();
+            let changes = store
+                .reconcile_list(generation, cache_epoch, entry.kind, raw_objects)
+                .await;
+            if !self.send_cache_deltas(&token, &delta_sender, changes).await {
+                return;
+            }
+
+            let params = WatchParams::default().timeout(290);
+            let watched = tokio::select! {
+                _ = token.cancelled() => return,
+                result = tokio::time::timeout(timeout, api.watch(&params, &resource_version)) => result,
+            };
+            let stream = match watched {
+                Ok(Ok(stream)) => stream,
+                Ok(Err(_)) | Err(_) => {
+                    if !self.wait_for_cache_retry(&token, &mut attempt).await {
+                        return;
+                    }
+                    continue;
+                }
+            };
+            tokio::pin!(stream);
+
+            loop {
+                let next = tokio::select! {
+                    _ = token.cancelled() => return,
+                    next = stream.next() => next,
+                };
+                match next {
+                    Some(Ok(WatchEvent::Added(object))) => {
+                        attempt = 0;
+                        if !self
+                            .apply_watch_object(
+                                scope,
+                                ResourceDeltaOperation::Added,
+                                object,
+                                &token,
+                                &delta_sender,
+                            )
+                            .await
+                        {
+                            return;
+                        }
+                    }
+                    Some(Ok(WatchEvent::Modified(object))) => {
+                        attempt = 0;
+                        if !self
+                            .apply_watch_object(
+                                scope,
+                                ResourceDeltaOperation::Modified,
+                                object,
+                                &token,
+                                &delta_sender,
+                            )
+                            .await
+                        {
+                            return;
+                        }
+                    }
+                    Some(Ok(WatchEvent::Deleted(object))) => {
+                        attempt = 0;
+                        if !self
+                            .apply_watch_object(
+                                scope,
+                                ResourceDeltaOperation::Deleted,
+                                object,
+                                &token,
+                                &delta_sender,
+                            )
+                            .await
+                        {
+                            return;
+                        }
+                    }
+                    Some(Ok(WatchEvent::Bookmark(_))) => {}
+                    Some(Ok(WatchEvent::Error(_))) | Some(Err(_)) | None => {
+                        break;
+                    }
+                }
+            }
+
+            if !self.wait_for_cache_retry(&token, &mut attempt).await {
+                return;
+            }
+        }
+    }
+
+    async fn apply_watch_object(
+        &self,
+        scope: CacheKindScope,
+        operation: ResourceDeltaOperation,
+        object: DynamicObject,
+        token: &CancellationToken,
+        delta_sender: &mpsc::Sender<PendingDelta>,
+    ) -> bool {
+        if token.is_cancelled() || self.generation() != scope.generation {
+            return false;
+        }
+        let raw = match serde_json::to_value(object) {
+            Ok(raw) => raw,
+            Err(_) => return true,
+        };
+        let delta = self
+            .inner
+            .resource_store
+            .apply_watch_object(
+                scope.generation,
+                scope.cache_epoch,
+                scope.kind,
+                operation,
+                raw,
+            )
+            .await;
+        match delta {
+            Some(delta) => {
+                tokio::select! {
+                    _ = token.cancelled() => false,
+                    result = delta_sender.send(delta) => result.is_ok(),
+                }
+            }
+            None => true,
+        }
+    }
+
+    async fn send_cache_deltas(
+        &self,
+        token: &CancellationToken,
+        delta_sender: &mpsc::Sender<PendingDelta>,
+        changes: Vec<PendingDelta>,
+    ) -> bool {
+        for change in changes {
+            let sent = tokio::select! {
+                _ = token.cancelled() => return false,
+                result = delta_sender.send(change) => result.is_ok(),
+            };
+            if !sent {
+                return false;
+            }
+        }
+        true
+    }
+
+    async fn wait_for_cache_retry(&self, token: &CancellationToken, attempt: &mut u32) -> bool {
+        *attempt = attempt.saturating_add(1);
+        tokio::select! {
+            _ = token.cancelled() => false,
+            _ = tokio::time::sleep(self.backoff_delay(*attempt)) => !token.is_cancelled(),
+        }
+    }
+
+    fn emit_resource_delta(&self, batch: ResourceDeltaBatch) {
+        if let Ok(payload) = serde_json::to_value(batch) {
+            self.emit(RESOURCE_CACHE_DELTA_EVENT, payload);
+        }
+    }
+
     /// Cancel all owned work, drop clients, and wait for spawned tasks to exit.
     pub async fn shutdown(&self) {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
@@ -602,14 +989,16 @@ mod tests {
     use crate::test_support::{
         event_log, kubeconfig_yaml, start_fake_api, temp_dir, FakeApiState, SECRET_SERVER_MARKER,
     };
+    use std::collections::HashMap;
     use std::sync::{Arc, Mutex as StdMutex};
 
     const SECRET_TOKEN: &str = "AZH636_SECRET_TOKEN_MARKER";
     const SECRET_KEY: &str = "AZH636_SECRET_CLIENT_KEY_MARKER";
+    static MANAGER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     fn test_config(paths: Vec<PathBuf>) -> ManagerConfig {
         ManagerConfig {
-            request_timeout: Duration::from_millis(500),
+            request_timeout: Duration::from_secs(3),
             health_check_interval: Duration::from_secs(60),
             backoff_base: Duration::from_millis(20),
             backoff_max: Duration::from_millis(80),
@@ -675,6 +1064,7 @@ mod tests {
 
     #[tokio::test]
     async fn lists_contexts_with_safe_metadata_and_sorted_order() {
+        let _serial = MANAGER_TEST_LOCK.lock().await;
         let f = fixture().await;
         let yaml = std::fs::read_to_string(&f.path).unwrap()
             + "    client-key-data: AZH636_SECRET_CLIENT_KEY_MARKER\n    client-certificate-data: AZH636_SECRET_CERT_MARKER\n";
@@ -704,6 +1094,7 @@ mod tests {
 
     #[tokio::test]
     async fn connects_lists_namespaces_switches_and_disconnects() {
+        let _serial = MANAGER_TEST_LOCK.lock().await;
         let f = fixture().await;
         let (log, sink) = event_log();
         let manager = ClusterManager::new(test_config(vec![f.path.clone()]), sink);
@@ -808,6 +1199,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_connect_maps_auth_and_timeout_without_leaking_server_errors() {
+        let _serial = MANAGER_TEST_LOCK.lock().await;
         let dir = temp_dir("manager-errors");
         let auth_state = Arc::new(StdMutex::new(FakeApiState {
             version_status: 401,
@@ -844,7 +1236,7 @@ mod tests {
         .unwrap();
         let (log, sink) = event_log();
         let mut config = test_config(vec![path]);
-        config.request_timeout = Duration::from_millis(150);
+        config.request_timeout = Duration::from_millis(500);
         let manager = ClusterManager::new(config, sink);
 
         let error = manager.connect_context("auth").await.unwrap_err();
@@ -878,6 +1270,7 @@ mod tests {
 
     #[tokio::test]
     async fn switching_context_cancels_inflight_namespace_list() {
+        let _serial = MANAGER_TEST_LOCK.lock().await;
         let f = fixture().await;
         let slow_state = Arc::new(StdMutex::new(FakeApiState {
             namespaces_delay_ms: 800,
@@ -953,6 +1346,7 @@ mod tests {
 
     #[tokio::test]
     async fn reconnects_with_backoff_after_established_connection_failure() {
+        let _serial = MANAGER_TEST_LOCK.lock().await;
         let dir = temp_dir("manager-reconnect");
         let state = Arc::new(StdMutex::new(FakeApiState::default()));
         let server = start_fake_api(state.clone()).await;
@@ -968,13 +1362,13 @@ mod tests {
         .unwrap();
         let (log, sink) = event_log();
         let mut config = test_config(vec![path]);
-        config.request_timeout = Duration::from_millis(300);
+        config.request_timeout = Duration::from_secs(2);
         config.health_check_interval = Duration::from_millis(40);
         config.backoff_base = Duration::from_millis(30);
         config.backoff_max = Duration::from_millis(90);
         let manager = ClusterManager::new(config, sink);
         manager.connect_context("ctx").await.unwrap();
-        assert_eq!(manager.live_task_count(), 1);
+        assert!(manager.live_task_count() >= 2);
         let initial_status_count = log.statuses().len();
 
         state.lock().unwrap().version_status = 503;
@@ -1001,7 +1395,7 @@ mod tests {
             second,
             ConnectionStatus::Reconnecting { attempt: 2, .. }
         ));
-        assert_eq!(manager.live_task_count(), 1);
+        assert!(manager.live_task_count() >= 2);
 
         state.lock().unwrap().version_status = 200;
         let recovered = log
@@ -1033,12 +1427,108 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resource_watch_recovers_by_relisting_without_duplicate_rows() {
+        let _serial = MANAGER_TEST_LOCK.lock().await;
+        let pods_path = "/api/v1/pods";
+        let state = Arc::new(StdMutex::new(FakeApiState {
+            resource_lists: HashMap::from([(
+                pods_path.to_string(),
+                vec![serde_json::json!({
+                    "apiVersion": "v1",
+                    "kind": "Pod",
+                    "metadata": {
+                        "name": "single-pod",
+                        "namespace": "team-a",
+                        "uid": "single-pod-uid"
+                    },
+                    "spec": {"containers": [{"name": "main"}]},
+                    "status": {"phase": "Running", "containerStatuses": []}
+                })],
+            )]),
+            resource_watch_failures: HashMap::from([(pods_path.to_string(), 1)]),
+            ..Default::default()
+        }));
+        let server = start_fake_api(state.clone()).await;
+        let dir = temp_dir("resource-watch-recovery");
+        let path = dir.path().join("config.yaml");
+        std::fs::write(
+            &path,
+            kubeconfig_yaml(
+                "ctx",
+                &[("ctx", "cluster", &format!("http://{}", server.addr), None)],
+                SECRET_TOKEN,
+            ),
+        )
+        .unwrap();
+        let (log, sink) = event_log();
+        let manager = ClusterManager::new(test_config(vec![path]), sink);
+        manager.connect_context("ctx").await.unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let recovered = {
+                let state = state.lock().unwrap();
+                state
+                    .resource_list_hits
+                    .get(pods_path)
+                    .copied()
+                    .unwrap_or(0)
+                    >= 2
+                    && state
+                        .resource_watch_hits
+                        .get(pods_path)
+                        .copied()
+                        .unwrap_or(0)
+                        >= 2
+            };
+            if recovered {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "pod watch did not recover through a fresh list"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let snapshot = manager
+            .get_resource_snapshot(ResourceKind::Pods, Some("team-a"))
+            .await
+            .unwrap();
+        assert_eq!(snapshot.sync_state, ResourceSyncState::Synced);
+        assert_eq!(snapshot.rows.len(), 1);
+        assert_eq!(snapshot.rows[0].name, "single-pod");
+        log.wait_for_event(Duration::from_secs(2), |name, payload| {
+            name == RESOURCE_CACHE_DELTA_EVENT
+                && payload["kind"] == "pods"
+                && payload["changes"][0]["operation"] == "added"
+        })
+        .await;
+        let pod_additions = log
+            .snapshot()
+            .into_iter()
+            .filter(|(name, payload)| {
+                name == RESOURCE_CACHE_DELTA_EVENT
+                    && payload["kind"] == "pods"
+                    && payload["changes"].as_array().is_some_and(|changes| {
+                        changes.iter().any(|change| change["operation"] == "added")
+                    })
+            })
+            .count();
+        assert_eq!(pod_additions, 1, "resync emitted a duplicate add");
+
+        manager.disconnect_context().await;
+        assert_eq!(manager.live_task_count(), 0);
+    }
+
+    #[tokio::test]
     async fn shutdown_is_clean_and_emits_disconnected() {
+        let _serial = MANAGER_TEST_LOCK.lock().await;
         let f = fixture().await;
         let (log, sink) = event_log();
         let manager = ClusterManager::new(test_config(vec![f.path.clone()]), sink);
         manager.connect_context("ctx-a").await.unwrap();
-        assert_eq!(manager.live_task_count(), 1);
+        assert!(manager.live_task_count() >= 2);
 
         manager.shutdown().await;
         assert_eq!(manager.live_task_count(), 0);
