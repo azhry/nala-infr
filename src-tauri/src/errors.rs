@@ -18,6 +18,7 @@ pub enum ErrorCode {
     CommandInvalid,
     OperationTimeout,
     Cancelled,
+    StateStorageFailed,
     InternalError,
 }
 
@@ -37,6 +38,7 @@ impl ErrorCode {
             Self::CommandInvalid => "The request contains an invalid value.",
             Self::OperationTimeout => "The Kubernetes operation timed out.",
             Self::Cancelled => "The Kubernetes operation was cancelled.",
+            Self::StateStorageFailed => "Shell state could not be read or saved.",
             Self::InternalError => "An internal error occurred.",
         }
     }
@@ -211,6 +213,15 @@ mod tests {
         config.default_retry = false;
         let client = Client::try_from(config.clone()).expect("client");
         (client, config)
+    }
+
+    #[test]
+    fn state_storage_failed_serializes_with_fixed_safe_message() {
+        let error = AppError::new(ErrorCode::StateStorageFailed);
+        let json = serde_json::to_value(&error).unwrap();
+        assert_eq!(json["code"], "state_storage_failed");
+        assert_eq!(json["message"], "Shell state could not be read or saved.");
+        assert_eq!(error.message, ErrorCode::StateStorageFailed.message());
     }
 
     #[tokio::test]
