@@ -117,22 +117,27 @@ struct OwnedNamespace {
 impl OwnedNamespace {
     fn create(name: String, cleanup_label: &str) -> Self {
         let output = kubectl_command()
-            .args([
-                "create",
-                "namespace",
-                &name,
-                &format!("--labels=nala-infr-task={cleanup_label}"),
-            ])
+            .args(["create", "namespace", &name])
             .output()
             .expect("run kubectl create namespace");
         assert!(
             output.status.success(),
             "unique test namespace creation failed"
         );
-        Self {
+        let owned = Self {
             name,
             created: true,
-        }
+        };
+        let label = format!("nala-infr-task={cleanup_label}");
+        let output = kubectl_command()
+            .args(["label", "namespace", &owned.name, &label])
+            .output()
+            .expect("run kubectl label namespace");
+        assert!(
+            output.status.success(),
+            "unique test namespace labeling failed"
+        );
+        owned
     }
 
     fn cleanup(&mut self) -> bool {
