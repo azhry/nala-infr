@@ -4,7 +4,7 @@ A lightweight, fast desktop workspace for inspecting and operating Kubernetes re
 
 ## Current status
 
-This repository is at the **bootstrap** stage. The desktop app currently shows the product name, version, and the developer command summary. It does not yet load kubeconfig, connect to clusters, or include Kubernetes views; those capabilities arrive in later milestones tracked in Linear.
+This repository is at the **bootstrap** stage. The desktop app currently shows the product name, version, and the developer command summary. It does not yet load kubeconfig, connect to clusters, or include Kubernetes views; those capabilities arrive in later milestones.
 
 ## Prerequisites
 
@@ -102,6 +102,7 @@ Nala Infr is intended to hold Kubernetes connection material in the Rust process
 
 ## Documentation
 
+- [Lens baseline](docs/lens-baseline.md)
 - [Architecture](.agents/knowledge/architecture.md)
 - [Development](.agents/knowledge/development.md)
 - [Security](.agents/knowledge/security.md)

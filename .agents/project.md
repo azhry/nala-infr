@@ -29,4 +29,4 @@ This repository currently contains the bootstrap shell only. It has no kubeconfi
 
 ## Reference record
 
-The planned Linear project is **Nala Infr** in the Azhary workspace. The architecture decision record (AZH-634) and Lens baseline (AZH-633) are tracked there; the bootstrap implementation is AZH-635. On 2026-12-31 the stack was pivoted from Wails v2 + Go to Tauri v2 + Rust + `kube-rs`. Do not duplicate those decisions in code comments or local guides.
+The planned Linear project is **Nala Infr** in the Azhary workspace. The architecture decision record, Lens baseline, and bootstrap implementation are tracked there. On 2026-12-31 the stack was pivoted from Wails v2 + Go to Tauri v2 + Rust + `kube-rs`. Do not duplicate those decisions in code comments or local guides.

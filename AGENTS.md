@@ -81,7 +81,7 @@ A separate Nala Labs test-account check applies to frontend/UI work only when th
 
 ## Task-ID protocol
 
-For a request containing a Linear issue ID such as `AZH-635`:
+For a request containing a Linear issue ID:
 
 1. Read `./.agents/config.md` without printing it if it exists; otherwise use available authenticated Linear access.
 2. Read [the delivery workflow](.agents/workflows/delivery.md) in full before any task-specific repository search, shell command, connector/API call, or implementation. Before implementation, read every routing workflow applicable to the target path; changes under `.agents/skills/` require `.agents/workflows/skills.md`.
