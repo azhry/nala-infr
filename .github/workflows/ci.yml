@@ -44,6 +44,8 @@ jobs:
         run: npm --prefix frontend run typecheck
       - name: Lint
         run: npm --prefix frontend run lint
+      - name: Test
+        run: npm --prefix frontend run test
       - name: Build
         run: npm --prefix frontend run build
 
