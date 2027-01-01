@@ -1,11 +1,11 @@
 # Lens UI baseline and Nala Infr MVP parity map
 
-- **Issue:** [AZH-633](https://linear.app/azhary/issue/AZH-633/capture-lens-ui-baseline-pain-points-and-nala-infr-mvp-parity-map)
+- **Baseline:** Lens desktop inspection with four preserved reference screenshots
 - **Capture date:** 2026-12-31 at 20:08 +07:00
 - **Environment:** Windows workstation with the installed Lens desktop app connected to a local minikube cluster
 - **Status:** Point-in-time product baseline for Nala Infr planning and later comparison; **not benchmark-grade** measurements
 
-This document is a point-in-time product baseline for Nala Infr. It records what was observed in the running Lens desktop app, maps each inspected Lens surface to Nala Infr MVP, Later, or Out of scope, captures UX opportunities, and lists the decisions needed for the AZH-634 architecture ADR without pre-deciding them. It does not implement product UI, change Lens, or re-run the Lens inspection.
+This document is a point-in-time product baseline for Nala Infr. It records what was observed in the running Lens desktop app, maps each inspected Lens surface to Nala Infr MVP, Later, or Out of scope, captures UX opportunities, and lists the open decisions needed for the architecture ADR without pre-deciding them. It does not implement product UI, change Lens, or re-run the Lens inspection.
 
 ## Baseline snapshot (point-in-time)
 
@@ -36,14 +36,14 @@ These observations are approximate wall-clock readings from the same point-in-ti
 
 ### Reference screenshots
 
-The four supplied Lens screenshots are preserved and readable in the Linear issue [AZH-633](https://linear.app/azhary/issue/AZH-633/capture-lens-ui-baseline-pain-points-and-nala-infr-mvp-parity-map):
+The four supplied Lens screenshots are preserved with the baseline reference record outside this repository:
 
 1. **Services list** — Lens Services view.
 2. **Cluster Overview** — Lens Cluster Overview with the metrics unavailable state.
 3. **Deployments list** — Lens Deployments list.
 4. **Deployment detail drawer (casdoor)** — Lens Deployment detail drawer with the metrics spinner.
 
-The screenshots remain in the Linear issue as the visual reference baseline rather than being committed as generated image files to this repository.
+The screenshots remain the visual reference baseline rather than being committed as generated image files to this repository.
 
 ## MVP parity map
 
@@ -96,22 +96,22 @@ These opportunities respond to the observed Lens pain points. They describe prod
 
 - **Observed pain point:** Lens can display Kubernetes Secret resources, and Secret values are sensitive cluster data.
 - **Opportunity:** mask Secret values by default in list, detail, YAML, logs, errors, and screenshots, and keep secret material out of renderer logs and diagnostics.
-- **Acceptance direction:** Secret values are not shown by default; any reveal or audit behavior is a security-boundary decision for AZH-634 and must be explicit, scoped, and audited rather than incidental.
+- **Acceptance direction:** Secret values are not shown by default; any reveal or audit behavior is a security-boundary decision for the architecture ADR and must be explicit, scoped, and audited rather than incidental.
 
-## Open decisions for the architecture ADR (AZH-634)
+## Open decisions for the architecture ADR
 
-The decisions below are listed as inputs for the AZH-634 architecture ADR. They are **not decided here**: this baseline selects no technology option, module layout, security implementation, or numeric performance budget. AZH-634 owns the decision record, the alternatives considered, and the resulting budgets.
+The decisions below are listed as inputs for the architecture ADR. They are **not decided here**: this baseline selects no technology option, module layout, security implementation, or numeric performance budget. The ADR owns the decision record, the alternatives considered, and the resulting budgets.
 
-| Decision theme | Decision needed in AZH-634 | Baseline evidence input | Options or considerations to evaluate |
+| Decision theme | Decision needed in the architecture ADR | Baseline evidence input | Options or considerations to evaluate |
 | --- | --- | --- | --- |
-| Tech stack | Choose the desktop runtime, UI stack, and Kubernetes client approach, and record rejected alternatives with tradeoffs. | Lens used 6 processes, ~6.3 GB total working set, ~8.8 GB total private memory, and ~5.1 GB main-process working set in this point-in-time snapshot; list and overview surfaces showed blank/slow states. These observations are not benchmark-grade. | AZH-634 already frames candidates including Tauri v2 + React/TypeScript + Rust with `kube-rs`, Wails v2 + Go, and Electron; evaluate shared OS WebView, Rust runtime, packaging, startup, memory, cross-platform path, and Kubernetes client maturity without selecting here. |
-| Module boundaries | Define Rust crate and module boundaries and the typed UI-facing command/event boundary. | The inspected workflows span resource lists, detail inspection, optional metrics, logs, and future exec/port-forward sessions; slow initial list states and tab accumulation show navigation, cache, and data-fetch boundaries affect perceived responsiveness. | Consider boundaries for the Kubernetes connection manager, watcher/reflector cache store, resource catalog, action/stream services, Tauri command and event API, and event batching toward the UI; choose ownership and lifecycle rules in AZH-634. |
+| Tech stack | Choose the desktop runtime, UI stack, and Kubernetes client approach, and record rejected alternatives with tradeoffs. | Lens used 6 processes, ~6.3 GB total working set, ~8.8 GB total private memory, and ~5.1 GB main-process working set in this point-in-time snapshot; list and overview surfaces showed blank/slow states. These observations are not benchmark-grade. | Candidate options already under consideration include Tauri v2 + React/TypeScript + Rust with `kube-rs`, Wails v2 + Go, and Electron; evaluate shared OS WebView, Rust runtime, packaging, startup, memory, cross-platform path, and Kubernetes client maturity without selecting here. |
+| Module boundaries | Define Rust crate and module boundaries and the typed UI-facing command/event boundary. | The inspected workflows span resource lists, detail inspection, optional metrics, logs, and future exec/port-forward sessions; slow initial list states and tab accumulation show navigation, cache, and data-fetch boundaries affect perceived responsiveness. | Consider boundaries for the Kubernetes connection manager, watcher/reflector cache store, resource catalog, action/stream services, Tauri command and event API, and event batching toward the UI; choose ownership and lifecycle rules in the architecture ADR. |
 | Security boundary | Define what stays in Rust, what the renderer may receive, how capabilities are allowlisted, and how Secret values are masked or revealed. | Secret redaction is a required UX opportunity; Lens surfaces include Secret resources, and credentials or kubeconfig contents must not enter renderer state, logs, diagnostics, or screenshots. | Consider separating kubeconfig and credentials in Rust, typed view models to the renderer, allowlisted Tauri capabilities, masked Secret values by default, sanitized errors/logs, and explicit session ownership for logs, exec, and port-forward; do not select implementation details here. |
-| Performance budgets | Set measurable budgets on a documented reference machine, including measurement methods and rationale. | Point-in-time Lens observations: Deployments blank ~2 s and populated ~5 s; Cluster Overview blank ~1.2 s and metrics unavailable state by ~4 s; detail metrics spinner at ~2.5 s; ~6.3 GB working set and ~8.8 GB private memory. These are not benchmark-grade. | Cover at least cold launch to interactive, warm launch, idle and loaded memory, installer/portable size, cached list paint, filter/sort latency on 10k objects, detail open latency, and log-stream memory cap; define measurement method and thresholds in AZH-634 rather than here. |
+| Performance budgets | Set measurable budgets on a documented reference machine, including measurement methods and rationale. | Point-in-time Lens observations: Deployments blank ~2 s and populated ~5 s; Cluster Overview blank ~1.2 s and metrics unavailable state by ~4 s; detail metrics spinner at ~2.5 s; ~6.3 GB working set and ~8.8 GB private memory. These are not benchmark-grade. | Cover at least cold launch to interactive, warm launch, idle and loaded memory, installer/portable size, cached list paint, filter/sort latency on 10k objects, detail open latency, and log-stream memory cap; define measurement method and thresholds in the architecture ADR rather than here. |
 
 ## Usage and limitations
 
 - Use this document as the qualitative and point-in-time reference for the Lens-to-Nala Infr parity map and for later performance comparison planning.
 - The measurements came from one observation session on one Windows workstation against `minikube v1.35.1`; they are not controlled or repeatable benchmark results and must not be used as pass/fail performance gates without re-measurement.
 - This baseline records no live product behavior for Nala Infr: the repository remains the bootstrap shell, and product UI, Kubernetes connectivity, and metrics support are implemented by later issues.
-- The four Lens screenshots remain the visual reference in Linear issue AZH-633; if the issue attachments move, update this reference rather than treating a copied image as a new capture.
+- The four Lens screenshots remain the visual reference in the baseline record; if that record moves, update this reference rather than treating a copied image as a new capture.
