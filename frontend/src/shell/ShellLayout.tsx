@@ -17,6 +17,10 @@ import {
 } from './catalog'
 import { CommandPalette } from './CommandPalette'
 import { buildPaletteCommands } from './palette'
+import { ResourceTable } from '../resource-table/ResourceTable'
+import { ResourceTableBenchmark } from '../resource-table/ResourceTableBenchmark'
+import { COMMON_RESOURCE_COLUMNS } from '../resource-table/defaultColumns'
+import type { ResourceTableRow } from '../resource-table/types'
 import type { ShellController, ShellSnapshot } from './state'
 import type { ConnectionStatus, ContextsPayload } from './types'
 import './shell.css'
@@ -606,6 +610,7 @@ function TabStrip({ controller, snapshot }: TabStripProps) {
 }
 
 function TabContent({ snapshot }: { snapshot: ShellSnapshot }) {
+  const [benchmarkOpen, setBenchmarkOpen] = useState(false)
   const activeTab = snapshot.shell.open_tabs.find(
     (tab) => tab.id === snapshot.shell.active_tab_id,
   )
@@ -638,16 +643,39 @@ function TabContent({ snapshot }: { snapshot: ShellSnapshot }) {
         <h2>{label}</h2>
       </header>
       <div className="kind-panel-body">
-        <p className="kind-scope-title">Resource lists are not part of this shell milestone.</p>
+        <p className="kind-scope-title">Resource data is unavailable for this kind.</p>
         <p className="state-detail">
           {definition
-            ? `Connection and namespace state are live for ${label}. Resource rows will appear once a resource-list view for this kind is implemented.`
-            : 'Resource rows will appear once a resource-list view for this kind is implemented.'}
+            ? `This shell has no ${label.toLowerCase()} resource-list source yet. The table is empty until a resource-data boundary is implemented.`
+            : 'This shell has no resource-list source for this kind yet.'}
         </p>
+        {import.meta.env.DEV ? (
+          <div className="resource-table-dev-tools">
+            {benchmarkOpen ? null : (
+              <button type="button" onClick={() => setBenchmarkOpen(true)}>
+                Open synthetic 10,000-row benchmark
+              </button>
+            )}
+          </div>
+        ) : null}
+        {benchmarkOpen && import.meta.env.DEV ? (
+          <ResourceTableBenchmark onClose={() => setBenchmarkOpen(false)} />
+        ) : (
+          <ResourceTable<ResourceTableRow>
+            key={activeTab.id}
+            kindId={activeTab.kind}
+            label={label}
+            rows={EMPTY_RESOURCE_ROWS}
+            columns={COMMON_RESOURCE_COLUMNS}
+            emptyMessage="No resource data is available for this kind yet."
+          />
+        )}
       </div>
     </section>
   )
 }
+
+const EMPTY_RESOURCE_ROWS: readonly ResourceTableRow[] = []
 
 // ---- Shell layout -----------------------------------------------------------
 
@@ -660,6 +688,7 @@ export function ShellLayout({ controller }: ShellLayoutProps) {
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [contextMenuOpen, setContextMenuOpen] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [disconnectedBenchmarkOpen, setDisconnectedBenchmarkOpen] = useState(false)
 
   const navToggleRef = useRef<HTMLButtonElement>(null)
   const contextAreaRef = useRef<HTMLDivElement>(null)
@@ -913,8 +942,21 @@ export function ShellLayout({ controller }: ShellLayoutProps) {
 
           <TabStrip controller={controller} snapshot={snapshot} />
 
-          {isConnected ? (
-            <TabContent snapshot={snapshot} />
+          {!isConnected && import.meta.env.DEV && !disconnectedBenchmarkOpen ? (
+            <div className="resource-table-dev-launcher">
+              <button type="button" onClick={() => setDisconnectedBenchmarkOpen(true)}>
+                Open synthetic 10,000-row benchmark
+              </button>
+            </div>
+          ) : null}
+
+          {disconnectedBenchmarkOpen && import.meta.env.DEV ? (
+            <ResourceTableBenchmark
+              onClose={() => setDisconnectedBenchmarkOpen(false)}
+              returnLabel="Return to the connection screen"
+            />
+          ) : isConnected ? (
+            <TabContent key={snapshot.shell.active_tab_id ?? 'empty'} snapshot={snapshot} />
           ) : (
             <StatePanel
               controller={controller}

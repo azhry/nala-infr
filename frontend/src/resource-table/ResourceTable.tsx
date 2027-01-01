@@ -1,0 +1,597 @@
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react'
+import { deriveRows } from './deriveRows'
+import {
+  defaultResourceTablePreferences,
+  loadResourceTablePreferences,
+  saveResourceTablePreferences,
+} from './preferences'
+import type {
+  ResourceTableColumn,
+  ResourceTableDensity,
+  ResourceTablePreferences,
+  ResourceTableRow,
+  ResourceTableSort,
+} from './types'
+import './resource-table.css'
+
+export type ResourceTableProps<Row extends ResourceTableRow> = {
+  kindId: string
+  label: string
+  rows: readonly Row[]
+  columns: readonly ResourceTableColumn<Row>[]
+  emptyMessage?: string
+  loading?: boolean
+  error?: string | null
+  onScroll?: () => void
+  onSelectionChange?: (selectedUids: readonly string[]) => void
+}
+
+const OVERSCAN_ROWS = 8
+const VIEWPORT_HEIGHT = 360
+
+function clampWidth(width: number, minimum = 80): number {
+  return Math.max(minimum, Math.min(800, width))
+}
+
+function sortLabel(
+  sort: ResourceTableSort | null,
+  columnId: string,
+): 'none' | 'ascending' | 'descending' {
+  if (sort?.columnId !== columnId) return 'none'
+  return sort.direction === 'asc' ? 'ascending' : 'descending'
+}
+
+function moveColumn(order: readonly string[], id: string, direction: -1 | 1): string[] {
+  const index = order.indexOf(id)
+  const nextIndex = index + direction
+  if (index < 0 || nextIndex < 0 || nextIndex >= order.length) return [...order]
+  const next = [...order]
+  ;[next[index], next[nextIndex]] = [next[nextIndex], next[index]]
+  return next
+}
+
+export function ResourceTable<Row extends ResourceTableRow>({
+  kindId,
+  label,
+  rows,
+  columns,
+  emptyMessage = 'No resources found.',
+  loading = false,
+  error = null,
+  onScroll,
+  onSelectionChange,
+}: ResourceTableProps<Row>) {
+  const columnIds = columns.map((column) => column.id)
+  const [preferences, setPreferences] = useState<ResourceTablePreferences>(() =>
+    loadResourceTablePreferences(kindId, columnIds),
+  )
+  const [query, setQuery] = useState('')
+  const [debouncedQuery, setDebouncedQuery] = useState('')
+  const [namespace, setNamespace] = useState('__all__')
+  const [status, setStatus] = useState('__all__')
+  const [selectedUids, setSelectedUids] = useState<Set<string>>(() => new Set())
+  const [selectionRows, setSelectionRows] = useState(rows)
+  const [scrollTop, setScrollTop] = useState(0)
+  const [resizeStart, setResizeStart] = useState<{
+    columnId: string
+    startX: number
+    startWidth: number
+  } | null>(null)
+  const viewportRef = useRef<HTMLDivElement>(null)
+  const rowRefs = useRef(new Map<string, HTMLTableRowElement>())
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedQuery(query), 120)
+    return () => window.clearTimeout(timer)
+  }, [query])
+
+  useEffect(() => {
+    saveResourceTablePreferences(kindId, preferences)
+  }, [kindId, preferences])
+
+  if (selectionRows !== rows) {
+    const available = new Set(rows.map((row) => row.uid))
+    setSelectionRows(rows)
+    setSelectedUids((current) => new Set([...current].filter((uid) => available.has(uid))))
+  }
+
+  useEffect(() => {
+    onSelectionChange?.([...selectedUids])
+  }, [onSelectionChange, selectedUids])
+
+  useEffect(() => {
+    if (!resizeStart) return
+    const move = (event: PointerEvent) => {
+      const delta = event.clientX - resizeStart.startX
+      const column = columns.find((candidate) => candidate.id === resizeStart.columnId)
+      const minimum = column?.minWidth ?? 100
+      setPreferences((current) => ({
+        ...current,
+        columnWidths: {
+          ...current.columnWidths,
+          [resizeStart.columnId]: clampWidth(resizeStart.startWidth + delta, minimum),
+        },
+      }))
+    }
+    const stop = () => setResizeStart(null)
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', stop)
+    window.addEventListener('pointercancel', stop)
+    return () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', stop)
+      window.removeEventListener('pointercancel', stop)
+    }
+  }, [columns, resizeStart])
+
+  const columnsById = useMemo(
+    () => new Map(columns.map((column) => [column.id, column])),
+    [columns],
+  )
+  const orderedColumns = useMemo(() => {
+    const knownOrder = preferences.columnOrder.filter((id) => columnsById.has(id))
+    const missing = columns.map((column) => column.id).filter((id) => !knownOrder.includes(id))
+    return [...knownOrder, ...missing]
+      .map((id) => columnsById.get(id))
+      .filter((column): column is ResourceTableColumn<Row> => Boolean(column))
+  }, [columns, columnsById, preferences.columnOrder])
+  const visibleColumns = useMemo(
+    () =>
+      orderedColumns.filter(
+        (column) => column.id === 'name' || !preferences.hiddenColumnIds.includes(column.id),
+      ),
+    [orderedColumns, preferences.hiddenColumnIds],
+  )
+  const visibleRows = useMemo(
+    () =>
+      deriveRows(
+        rows,
+        visibleColumns,
+        { query: debouncedQuery, namespace, status },
+        preferences.sort,
+      ),
+    [debouncedQuery, namespace, preferences.sort, rows, status, visibleColumns],
+  )
+
+  const namespaceOptions = useMemo(
+    () =>
+      [...new Set(rows.map((row) => row.namespace).filter((value): value is string => Boolean(value)))].sort(
+        (left, right) => left.localeCompare(right),
+      ),
+    [rows],
+  )
+  const statusOptions = useMemo(
+    () =>
+      [...new Set(rows.map((row) => row.status).filter((value): value is string => Boolean(value)))].sort(
+        (left, right) => left.localeCompare(right),
+      ),
+    [rows],
+  )
+
+  const density: ResourceTableDensity = preferences.density
+  const rowHeight = density === 'compact' ? 32 : 40
+  const windowSize = Math.ceil(VIEWPORT_HEIGHT / rowHeight) + OVERSCAN_ROWS * 2
+  const maxStartIndex = Math.max(0, visibleRows.length - windowSize)
+  const startIndex = Math.min(
+    maxStartIndex,
+    Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN_ROWS),
+  )
+  const endIndex = Math.min(visibleRows.length, startIndex + windowSize)
+  const renderedRows = visibleRows.slice(startIndex, endIndex)
+  const topSpacerHeight = startIndex * rowHeight
+  const bottomSpacerHeight = Math.max(0, (visibleRows.length - endIndex) * rowHeight)
+  const hasFilters = Boolean(query.trim() || namespace !== '__all__' || status !== '__all__')
+
+  function updatePreferences(update: (current: ResourceTablePreferences) => ResourceTablePreferences) {
+    setPreferences((current) => update(current))
+  }
+
+  function toggleColumn(column: ResourceTableColumn<Row>, checked: boolean) {
+    if (column.id === 'name') return
+    updatePreferences((current) => ({
+      ...current,
+      hiddenColumnIds: checked
+        ? current.hiddenColumnIds.filter((id) => id !== column.id)
+        : [...new Set([...current.hiddenColumnIds, column.id])],
+    }))
+  }
+
+  function changeSort(column: ResourceTableColumn<Row>) {
+    if (!column.sortValue) return
+    updatePreferences((current) => {
+      const direction =
+        current.sort?.columnId === column.id && current.sort.direction === 'asc' ? 'desc' : 'asc'
+      return { ...current, sort: { columnId: column.id, direction } }
+    })
+  }
+
+  function toggleSelected(uid: string) {
+    setSelectedUids((current) => {
+      const next = new Set(current)
+      if (next.has(uid)) next.delete(uid)
+      else next.add(uid)
+      return next
+    })
+  }
+
+  function focusRow(index: number) {
+    if (index < 0 || index >= visibleRows.length) return
+    const row = visibleRows[index]
+    const top = index * rowHeight
+    const bottom = top + rowHeight
+    const viewport = viewportRef.current
+    if (viewport) {
+      const height = viewport.clientHeight || VIEWPORT_HEIGHT
+      if (top < viewport.scrollTop) viewport.scrollTop = top
+      else if (bottom > viewport.scrollTop + height) viewport.scrollTop = bottom - height
+      setScrollTop(viewport.scrollTop)
+    }
+    window.requestAnimationFrame(() => rowRefs.current.get(row.uid)?.focus())
+  }
+
+  function handleRowKeyDown(
+    event: ReactKeyboardEvent<HTMLTableRowElement>,
+    index: number,
+    uid: string,
+  ) {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      focusRow(index + 1)
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      focusRow(index - 1)
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      focusRow(0)
+    } else if (event.key === 'End') {
+      event.preventDefault()
+      focusRow(visibleRows.length - 1)
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLButtonElement) return
+      event.preventDefault()
+      toggleSelected(uid)
+    }
+  }
+
+  function handleResizeStart(event: ReactPointerEvent<HTMLButtonElement>, columnId: string) {
+    event.preventDefault()
+    const column = columnsById.get(columnId)
+    if (!column) return
+    const currentWidth = preferences.columnWidths[columnId] ?? column.width ?? 180
+    setResizeStart({ columnId, startX: event.clientX, startWidth: currentWidth })
+  }
+
+  function clearFilters() {
+    setQuery('')
+    setDebouncedQuery('')
+    setNamespace('__all__')
+    setStatus('__all__')
+  }
+
+  function clearPreferences() {
+    setPreferences(defaultResourceTablePreferences(columnIds))
+  }
+
+  const emptyCellCount = visibleColumns.length + 1
+  return (
+    <section className={'resource-table-shell density-' + density}>
+      <div className="resource-table-toolbar">
+        <label className="resource-table-search">
+          <span>Search {label.toLowerCase()} by name, namespace, or label</span>
+          <input
+            type="search"
+            aria-label={'Search ' + label.toLowerCase() + ' by name, namespace, or label'}
+            value={query}
+            onChange={(event) => setQuery(event.currentTarget.value)}
+            placeholder="Search name, namespace, labels…"
+          />
+        </label>
+        <label className="resource-table-filter">
+          <span>Namespace filter</span>
+          <select
+            aria-label="Filter by namespace"
+            value={namespace}
+            onChange={(event) => setNamespace(event.currentTarget.value)}
+          >
+            <option value="__all__">All namespaces</option>
+            {namespaceOptions.map((value) => (
+              <option key={value} value={value}>
+                {value}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="resource-table-filter">
+          <span>Status filter</span>
+          <select
+            aria-label="Filter by status"
+            value={status}
+            onChange={(event) => setStatus(event.currentTarget.value)}
+          >
+            <option value="__all__">All statuses</option>
+            {statusOptions.map((value) => (
+              <option key={value} value={value}>
+                {value}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="resource-table-density">
+          <span>Row density</span>
+          <select
+            aria-label="Row density"
+            value={density}
+            onChange={(event) => {
+              const nextDensity: ResourceTableDensity =
+                event.currentTarget.value === 'compact' ? 'compact' : 'comfortable'
+              updatePreferences((current) => ({
+                ...current,
+                density: nextDensity,
+              }))
+            }}
+          >
+            <option value="comfortable">Comfortable</option>
+            <option value="compact">Compact</option>
+          </select>
+        </label>
+        <details className="resource-table-columns-menu">
+          <summary aria-label="Configure table columns">Columns</summary>
+          <div className="resource-table-column-popover" role="group" aria-label="Column visibility and order">
+            {orderedColumns.map((column, index) => {
+              const checked = !preferences.hiddenColumnIds.includes(column.id)
+              return (
+                <div className="resource-table-column-option" key={column.id}>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={column.id === 'name' || (checked && visibleColumns.length === 1)}
+                      onChange={(event) => toggleColumn(column, event.currentTarget.checked)}
+                    />
+                    <span>{column.label}</span>
+                  </label>
+                  <div className="resource-table-column-order">
+                    <button
+                      type="button"
+                      aria-label={'Move ' + column.label + ' column left'}
+                      disabled={index === 0}
+                      onClick={() =>
+                        updatePreferences((current) => ({
+                          ...current,
+                          columnOrder: moveColumn(current.columnOrder, column.id, -1),
+                        }))
+                      }
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={'Move ' + column.label + ' column right'}
+                      disabled={index === orderedColumns.length - 1}
+                      onClick={() =>
+                        updatePreferences((current) => ({
+                          ...current,
+                          columnOrder: moveColumn(current.columnOrder, column.id, 1),
+                        }))
+                      }
+                    >
+                      ↓
+                    </button>
+                  </div>
+                </div>
+              )
+            })}
+            <button type="button" className="resource-table-reset" onClick={clearPreferences}>
+              Reset saved view
+            </button>
+          </div>
+        </details>
+        <button
+          type="button"
+          className="resource-table-clear"
+          onClick={clearFilters}
+          disabled={!hasFilters}
+        >
+          Clear filters
+        </button>
+      </div>
+
+      <div className="resource-table-meta" role="status" aria-live="polite">
+        {loading
+          ? 'Loading ' + label.toLowerCase() + '…'
+          : error
+            ? label + ' could not be loaded.'
+            : visibleRows.length.toLocaleString() +
+              ' ' +
+              label.toLowerCase() +
+              ' ' +
+              (visibleRows.length === 1 ? 'item' : 'items')}
+      </div>
+
+      <div
+        className="resource-table-viewport"
+        ref={viewportRef}
+        onScroll={(event) => {
+          setScrollTop(event.currentTarget.scrollTop)
+          onScroll?.()
+        }}
+        tabIndex={0}
+        aria-label={label + ' table scroll area'}
+      >
+        <table
+          className="resource-table"
+          role="table"
+          aria-label={label + ' resources'}
+          aria-rowcount={visibleRows.length + 1}
+          aria-colcount={visibleColumns.length + 1}
+        >
+          <thead>
+            <tr role="row" aria-rowindex={1}>
+              <th scope="col" role="columnheader" className="resource-table-select-header">
+                <span className="sr-only">Selection</span>
+              </th>
+              {visibleColumns.map((column) => {
+                const sort = preferences.sort
+                const isSorted = sort?.columnId === column.id
+                const width = preferences.columnWidths[column.id] ?? column.width ?? 180
+                const sortState = isSorted
+                  ? ', ' + (sort?.direction === 'asc' ? 'ascending' : 'descending')
+                  : ''
+                return (
+                  <th
+                    scope="col"
+                    role="columnheader"
+                    aria-sort={sortLabel(sort, column.id)}
+                    key={column.id}
+                    style={{ width, minWidth: column.minWidth ?? 100 }}
+                  >
+                    <div className="resource-table-heading">
+                      {column.sortValue ? (
+                        <button
+                          type="button"
+                          className="resource-table-sort"
+                          aria-label={'Sort by ' + column.label + sortState}
+                          onClick={() => changeSort(column)}
+                        >
+                          <span>{column.label}</span>
+                          <span aria-hidden="true" className="resource-table-sort-indicator">
+                            {isSorted ? (sort?.direction === 'asc' ? '↑' : '↓') : '↕'}
+                          </span>
+                        </button>
+                      ) : (
+                        <span className="resource-table-heading-label">{column.label}</span>
+                      )}
+                      <button
+                        type="button"
+                        className="resource-table-resize"
+                        aria-label={'Resize ' + column.label + ' column'}
+                        onPointerDown={(event) => handleResizeStart(event, column.id)}
+                        onKeyDown={(event) => {
+                          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+                          event.preventDefault()
+                          const currentWidth =
+                            preferences.columnWidths[column.id] ?? column.width ?? 180
+                          const delta = event.key === 'ArrowRight' ? 16 : -16
+                          updatePreferences((current) => ({
+                            ...current,
+                            columnWidths: {
+                              ...current.columnWidths,
+                              [column.id]: clampWidth(currentWidth + delta, column.minWidth ?? 100),
+                            },
+                          }))
+                        }}
+                      >
+                        <span aria-hidden="true" />
+                      </button>
+                    </div>
+                  </th>
+                )
+              })}
+            </tr>
+          </thead>
+          <tbody>
+            {loading ? (
+              <tr role="row">
+                <td role="cell" colSpan={emptyCellCount}>
+                  <div className="resource-table-state">
+                    <span className="resource-table-skeleton" aria-hidden="true" />
+                    Loading resources…
+                  </div>
+                </td>
+              </tr>
+            ) : error ? (
+              <tr role="row">
+                <td role="cell" colSpan={emptyCellCount}>
+                  <div className="resource-table-state is-error" role="alert">
+                    {error}
+                  </div>
+                </td>
+              </tr>
+            ) : visibleRows.length === 0 ? (
+              <tr role="row">
+                <td role="cell" colSpan={emptyCellCount}>
+                  <div className="resource-table-state" role="note">
+                    {rows.length > 0 && hasFilters
+                      ? 'No resources match the current filters.'
+                      : emptyMessage}
+                  </div>
+                </td>
+              </tr>
+            ) : (
+              <>
+                {topSpacerHeight > 0 ? (
+                  <tr className="resource-table-spacer" aria-hidden="true">
+                    <td colSpan={emptyCellCount} style={{ height: topSpacerHeight }} />
+                  </tr>
+                ) : null}
+                {renderedRows.map((row, visibleIndex) => {
+                  const rowIndex = startIndex + visibleIndex
+                  const selected = selectedUids.has(row.uid)
+                  return (
+                    <tr
+                      role="row"
+                      aria-rowindex={rowIndex + 2}
+                      aria-selected={selected}
+                      data-resource-row="true"
+                      key={row.uid}
+                      tabIndex={0}
+                      ref={(element) => {
+                        if (element) rowRefs.current.set(row.uid, element)
+                        else rowRefs.current.delete(row.uid)
+                      }}
+                      onKeyDown={(event) => handleRowKeyDown(event, rowIndex, row.uid)}
+                      onClick={(event) => {
+                        if (
+                          event.target instanceof HTMLInputElement ||
+                          event.target instanceof HTMLButtonElement
+                        ) {
+                          return
+                        }
+                        toggleSelected(row.uid)
+                      }}
+                    >
+                      <td role="cell" className="resource-table-select-cell">
+                        <input
+                          type="checkbox"
+                          aria-label={'Select ' + row.name}
+                          checked={selected}
+                          onChange={() => toggleSelected(row.uid)}
+                        />
+                      </td>
+                      {visibleColumns.map((column) => (
+                        <td
+                          role="cell"
+                          key={column.id}
+                          style={{ width: preferences.columnWidths[column.id] ?? column.width ?? 180 }}
+                        >
+                          {column.cell(row)}
+                        </td>
+                      ))}
+                    </tr>
+                  )
+                })}
+                {bottomSpacerHeight > 0 ? (
+                  <tr className="resource-table-spacer" aria-hidden="true">
+                    <td colSpan={emptyCellCount} style={{ height: bottomSpacerHeight }} />
+                  </tr>
+                ) : null}
+              </>
+            )}
+          </tbody>
+        </table>
+      </div>
+      <p className="resource-table-selection" aria-live="polite">
+        {selectedUids.size === 0
+          ? 'No rows selected'
+          : selectedUids.size.toLocaleString() + (selectedUids.size === 1 ? ' row selected' : ' rows selected')}
+      </p>
+    </section>
+  )
+}

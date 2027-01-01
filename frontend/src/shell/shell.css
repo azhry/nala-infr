@@ -895,6 +895,48 @@
   color: var(--color-text);
 }
 
+.resource-table-dev-tools {
+  display: flex;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.resource-table-dev-launcher {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 0.65rem;
+}
+
+.resource-table-dev-tools button {
+  min-height: 30px;
+  padding: 0 0.65rem;
+  border: 1px solid var(--color-warning-border);
+  border-radius: var(--radius-md);
+  background: var(--color-warning-bg);
+  color: var(--color-warning-text);
+  cursor: pointer;
+  font-size: 0.72rem;
+  font-weight: 650;
+}
+
+.resource-table-dev-launcher button {
+  min-height: 30px;
+  padding: 0 0.65rem;
+  border: 1px solid var(--color-warning-border);
+  border-radius: var(--radius-md);
+  background: var(--color-warning-bg);
+  color: var(--color-warning-text);
+  cursor: pointer;
+  font-size: 0.72rem;
+  font-weight: 650;
+}
+
+.resource-table-dev-tools button:focus-visible,
+.resource-table-dev-launcher button:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
 .workspace-empty {
   display: grid;
   gap: 0.5rem;
