@@ -3,7 +3,9 @@ use tauri::State;
 use crate::errors::{AppError, ErrorCode};
 use crate::manager::ClusterManager;
 use crate::shell_state::{ShellStateStore, ShellUiState};
-use crate::types::{ConnectionStatus, ContextsPayload, NamespacesPayload};
+use crate::types::{
+    ConnectionStatus, ContextsPayload, NamespacesPayload, ResourceKind, ResourceSnapshot,
+};
 
 #[tauri::command]
 pub async fn list_contexts(
@@ -66,4 +68,15 @@ pub fn save_shell_state(
     store: State<'_, ShellStateStore>,
 ) -> Result<ShellUiState, AppError> {
     store.save_ui_state(state)
+}
+
+#[tauri::command]
+pub async fn get_resource_snapshot(
+    kind: ResourceKind,
+    namespace: Option<String>,
+    manager: State<'_, ClusterManager>,
+) -> Result<ResourceSnapshot, AppError> {
+    manager
+        .get_resource_snapshot(kind, namespace.as_deref())
+        .await
 }

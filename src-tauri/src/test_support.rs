@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -137,6 +138,11 @@ pub struct FakeApiState {
     pub version_hits: usize,
     pub namespaces_hits: usize,
     pub namespace_get_hits: usize,
+    pub resource_lists: HashMap<String, Vec<Value>>,
+    pub resource_watch_failures: HashMap<String, u32>,
+    pub resource_watch_events: HashMap<String, Vec<Value>>,
+    pub resource_list_hits: HashMap<String, usize>,
+    pub resource_watch_hits: HashMap<String, usize>,
 }
 
 impl Default for FakeApiState {
@@ -158,6 +164,11 @@ impl Default for FakeApiState {
             version_hits: 0,
             namespaces_hits: 0,
             namespace_get_hits: 0,
+            resource_lists: HashMap::new(),
+            resource_watch_failures: HashMap::new(),
+            resource_watch_events: HashMap::new(),
+            resource_list_hits: HashMap::new(),
+            resource_watch_hits: HashMap::new(),
         }
     }
 }
@@ -213,8 +224,12 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<FakeApiState>
     let method = parts.next().unwrap_or_default();
     let target = parts.next().unwrap_or_default();
     let path = target.split('?').next().unwrap_or(target);
+    let is_watch = target
+        .split('?')
+        .nth(1)
+        .is_some_and(|query| query.split('&').any(|pair| pair == "watch=true"));
 
-    let (status, body, delay_ms) = {
+    let (status, body, delay_ms, hold_watch_open) = {
         let mut state = state.lock().expect("fake api state lock");
         if path == "/version" {
             state.version_hits += 1;
@@ -225,18 +240,51 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<FakeApiState>
                     200,
                     "{\"major\":\"1\",\"minor\":\"30\",\"gitVersion\":\"v1.30.0\",\"gitCommit\":\"fake\",\"gitTreeState\":\"clean\",\"buildDate\":\"\",\"goVersion\":\"go1.22\",\"compiler\":\"gc\",\"platform\":\"windows/amd64\"}".to_string(),
                     delay,
+                    false,
                 )
             } else {
-                (status, error_body(status, &state.error_marker), delay)
+                (
+                    status,
+                    error_body(status, &state.error_marker),
+                    delay,
+                    false,
+                )
+            }
+        } else if method == "GET" && is_watch && supported_resource_path(path) {
+            *state
+                .resource_watch_hits
+                .entry(path.to_string())
+                .or_default() += 1;
+            let failures = state
+                .resource_watch_failures
+                .entry(path.to_string())
+                .or_default();
+            if *failures > 0 {
+                *failures -= 1;
+                (500, error_body(500, &state.error_marker), 0, false)
+            } else if let Some(events) = state.resource_watch_events.remove(path) {
+                let body = events
+                    .into_iter()
+                    .map(|event| event.to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                (200, body, 0, false)
+            } else {
+                (200, String::new(), 0, true)
             }
         } else if method == "GET" && path == "/api/v1/namespaces" {
             state.namespaces_hits += 1;
             let status = state.namespaces_status;
             let delay = state.namespaces_delay_ms;
             if status == 200 {
-                (200, namespace_list_body(&state.namespaces), delay)
+                (200, namespace_list_body(&state.namespaces), delay, false)
             } else {
-                (status, error_body(status, &state.error_marker), delay)
+                (
+                    status,
+                    error_body(status, &state.error_marker),
+                    delay,
+                    false,
+                )
             }
         } else if method == "GET"
             && path
@@ -256,19 +304,38 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<FakeApiState>
                 .find(|(namespace, _)| namespace == &name)
                 .cloned();
             if let Some(status) = forced {
-                (status, error_body(status, &state.error_marker), delay)
+                (
+                    status,
+                    error_body(status, &state.error_marker),
+                    delay,
+                    false,
+                )
             } else if let Some((name, phase)) = found {
-                (200, namespace_body(&name, phase.as_deref()), delay)
+                (200, namespace_body(&name, phase.as_deref()), delay, false)
             } else {
-                (404, error_body(404, &state.error_marker), delay)
+                (404, error_body(404, &state.error_marker), delay, false)
             }
+        } else if method == "GET" && supported_resource_path(path) {
+            *state
+                .resource_list_hits
+                .entry(path.to_string())
+                .or_default() += 1;
+            let items = state.resource_lists.get(path).cloned().unwrap_or_default();
+            (200, resource_list_body(path, &items), 0, false)
         } else {
-            (404, error_body(404, &state.error_marker), 0)
+            (404, error_body(404, &state.error_marker), 0, false)
         }
     };
 
     if delay_ms > 0 {
         tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+    }
+    if hold_watch_open {
+        let response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n";
+        let _ = stream.write_all(response.as_bytes()).await;
+        let mut closed = [0_u8; 1024];
+        let _ = tokio::time::timeout(Duration::from_secs(30), stream.read(&mut closed)).await;
+        return;
     }
     let reason = status_reason(status);
     let response = format!(
@@ -297,7 +364,64 @@ fn namespace_list_body(namespaces: &[(String, Option<String>)]) -> String {
     serde_json::json!({
         "apiVersion": "v1",
         "kind": "NamespaceList",
-        "metadata": {},
+        "metadata": {"resourceVersion": "1"},
+        "items": items
+    })
+    .to_string()
+}
+
+fn supported_resource_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/v1/pods"
+            | "/apis/apps/v1/deployments"
+            | "/apis/apps/v1/statefulsets"
+            | "/apis/apps/v1/daemonsets"
+            | "/apis/apps/v1/replicasets"
+            | "/apis/batch/v1/jobs"
+            | "/apis/batch/v1/cronjobs"
+            | "/api/v1/services"
+            | "/api/v1/endpoints"
+            | "/apis/discovery.k8s.io/v1/endpointslices"
+            | "/apis/networking.k8s.io/v1/ingresses"
+            | "/api/v1/configmaps"
+            | "/api/v1/secrets"
+            | "/api/v1/namespaces"
+            | "/api/v1/persistentvolumeclaims"
+            | "/api/v1/persistentvolumes"
+            | "/apis/storage.k8s.io/v1/storageclasses"
+            | "/apis/events.k8s.io/v1/events"
+            | "/api/v1/nodes"
+    )
+}
+
+fn resource_list_body(path: &str, items: &[Value]) -> String {
+    let (api_version, kind) = match path {
+        "/api/v1/pods" => ("v1", "PodList"),
+        "/apis/apps/v1/deployments" => ("apps/v1", "DeploymentList"),
+        "/apis/apps/v1/statefulsets" => ("apps/v1", "StatefulSetList"),
+        "/apis/apps/v1/daemonsets" => ("apps/v1", "DaemonSetList"),
+        "/apis/apps/v1/replicasets" => ("apps/v1", "ReplicaSetList"),
+        "/apis/batch/v1/jobs" => ("batch/v1", "JobList"),
+        "/apis/batch/v1/cronjobs" => ("batch/v1", "CronJobList"),
+        "/api/v1/services" => ("v1", "ServiceList"),
+        "/api/v1/endpoints" => ("v1", "EndpointsList"),
+        "/apis/discovery.k8s.io/v1/endpointslices" => ("discovery.k8s.io/v1", "EndpointSliceList"),
+        "/apis/networking.k8s.io/v1/ingresses" => ("networking.k8s.io/v1", "IngressList"),
+        "/api/v1/configmaps" => ("v1", "ConfigMapList"),
+        "/api/v1/secrets" => ("v1", "SecretList"),
+        "/api/v1/namespaces" => ("v1", "NamespaceList"),
+        "/api/v1/persistentvolumeclaims" => ("v1", "PersistentVolumeClaimList"),
+        "/api/v1/persistentvolumes" => ("v1", "PersistentVolumeList"),
+        "/apis/storage.k8s.io/v1/storageclasses" => ("storage.k8s.io/v1", "StorageClassList"),
+        "/apis/events.k8s.io/v1/events" => ("events.k8s.io/v1", "EventList"),
+        "/api/v1/nodes" => ("v1", "NodeList"),
+        _ => ("v1", "List"),
+    };
+    serde_json::json!({
+        "apiVersion": api_version,
+        "kind": kind,
+        "metadata": {"resourceVersion": "1"},
         "items": items
     })
     .to_string()
