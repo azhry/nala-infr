@@ -4,7 +4,7 @@ A lightweight, fast desktop workspace for inspecting and operating Kubernetes re
 
 ## Current status
 
-This repository is at the **bootstrap** stage. The desktop app currently shows the product name, version, and the developer command summary. It does not yet load kubeconfig, connect to clusters, or include Kubernetes views; those capabilities arrive in later milestones tracked in Linear.
+This repository is at the **bootstrap** stage. The desktop app currently shows the product name, version, and the developer command summary. It does not yet load kubeconfig, connect to clusters, or include Kubernetes views; those capabilities arrive in later milestones.
 
 ## Prerequisites
 

@@ -113,5 +113,5 @@ The decisions below are listed as inputs for the architecture ADR. They are **no
 
 - Use this document as the qualitative and point-in-time reference for the Lens-to-Nala Infr parity map and for later performance comparison planning.
 - The measurements came from one observation session on one Windows workstation against `minikube v1.35.1`; they are not controlled or repeatable benchmark results and must not be used as pass/fail performance gates without re-measurement.
-- This baseline records no live product behavior for Nala Infr: the repository remains the bootstrap shell, and product UI, Kubernetes connectivity, and metrics support are implemented by later issues.
+- This baseline records no live product behavior for Nala Infr: the repository remains the bootstrap shell, and product UI, Kubernetes connectivity, and metrics support are implemented in later milestones.
 - The four Lens screenshots remain the visual reference in the baseline record; if that record moves, update this reference rather than treating a copied image as a new capture.
