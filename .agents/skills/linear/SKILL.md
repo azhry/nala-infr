@@ -16,7 +16,7 @@ Linear manages issues (individual work items), projects (grouped outcomes), cycl
 
 ## Workflow
 
-For implementation tickets, follow the [ticket preparation workflow](WORKFLOW.md). Assign analysis and decision preparation to different agents, then start authorized implementation with GPT-6 Luna Max. Use the basic tracker steps below for ordinary edits and lookups.
+For implementation tickets, follow the [ticket preparation workflow](WORKFLOW.md). Assign analysis and decision preparation to different agents, then start authorized implementation with GPT-6 Luna Max or DeepSeek V4.1 Flash. Use the basic tracker steps below for ordinary edits and lookups.
 
 1. Confirm Linear tools exist; if absent, ask the user to connect Linear.
 2. If the Linear MCP connector is unavailable, use the HTTP API fallback scripts at `.agents/skills/linear/scripts/linear_tooling.py`. Run each operation as a subcommand: `py linear_tooling.py <command> --help`. See TOOLING.md for the full operation mapping.
