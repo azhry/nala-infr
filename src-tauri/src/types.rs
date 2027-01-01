@@ -1,9 +1,101 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::errors::AppError;
 
 pub const CONTEXTS_UPDATED_EVENT: &str = "cluster:contexts-updated";
 pub const CONNECTION_STATUS_EVENT: &str = "cluster:connection-status";
+pub const RESOURCE_CACHE_DELTA_EVENT: &str = "resource-cache:delta";
+
+/// Resource kinds supported by the shared Rust-owned cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceKind {
+    Pods,
+    Deployments,
+    StatefulSets,
+    DaemonSets,
+    ReplicaSets,
+    Jobs,
+    CronJobs,
+    Services,
+    Endpoints,
+    EndpointSlices,
+    Ingresses,
+    ConfigMaps,
+    Secrets,
+    Namespaces,
+    PersistentVolumeClaims,
+    PersistentVolumes,
+    StorageClasses,
+    Events,
+    Nodes,
+}
+
+/// Readiness of one catalog kind's initial list or latest relist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceSyncState {
+    #[default]
+    Pending,
+    Syncing,
+    Synced,
+}
+
+/// Renderer-safe projection of one Kubernetes object.
+///
+/// Raw Kubernetes values, including Secret data and arbitrary event messages, are kept in
+/// the Rust cache and never included in this IPC type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceRow {
+    pub kind: ResourceKind,
+    pub name: String,
+    pub namespace: Option<String>,
+    pub uid: String,
+    pub status: Option<String>,
+    pub age: Option<String>,
+    pub metrics: BTreeMap<String, String>,
+}
+
+/// Immediate local snapshot for one kind and optional namespace filter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceSnapshot {
+    pub context: String,
+    pub generation: u64,
+    pub kind: ResourceKind,
+    pub namespace: Option<String>,
+    pub sync_state: ResourceSyncState,
+    /// State revision used to discard any event that was already reflected in this snapshot.
+    pub sequence: u64,
+    pub rows: Vec<ResourceRow>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceDeltaOperation {
+    Added,
+    Modified,
+    Deleted,
+}
+
+/// A safe row change. Deletes retain the last safe row so consumers can identify the object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceDeltaChange {
+    pub operation: ResourceDeltaOperation,
+    pub row: ResourceRow,
+}
+
+/// Batched watch changes scoped to one context generation, kind, and namespace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceDeltaBatch {
+    pub context: String,
+    pub generation: u64,
+    pub sequence: u64,
+    pub kind: ResourceKind,
+    pub namespace: Option<String>,
+    pub changes: Vec<ResourceDeltaChange>,
+}
 
 /// Safe kubeconfig context metadata exposed to the renderer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
