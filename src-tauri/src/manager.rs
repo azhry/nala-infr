@@ -105,6 +105,14 @@ pub struct ClusterManager {
     inner: Arc<ManagerInner>,
 }
 
+fn watch_modified_operation(object: &DynamicObject) -> ResourceDeltaOperation {
+    if object.metadata.deletion_timestamp.is_some() {
+        ResourceDeltaOperation::Deleted
+    } else {
+        ResourceDeltaOperation::Modified
+    }
+}
+
 impl ClusterManager {
     pub fn new(config: ManagerConfig, events: EventSink) -> Self {
         Self {
@@ -865,7 +873,7 @@ impl ClusterManager {
                         if !self
                             .apply_watch_object(
                                 scope,
-                                ResourceDeltaOperation::Modified,
+                                watch_modified_operation(&object),
                                 object,
                                 &token,
                                 &delta_sender,
@@ -1446,6 +1454,40 @@ mod tests {
         assert_eq!(manager.live_task_count(), 0);
         assert_eq!(log.statuses().last(), Some(&ConnectionStatus::Disconnected));
         assert_safe_json(&log);
+    }
+
+    #[test]
+    fn watch_modified_operation_removes_objects_with_deletion_timestamp() {
+        let running: DynamicObject = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {
+                "name": "running-pod",
+                "namespace": "team-a",
+                "uid": "running-pod-uid"
+            }
+        }))
+        .unwrap();
+        assert!(matches!(
+            watch_modified_operation(&running),
+            ResourceDeltaOperation::Modified
+        ));
+
+        let terminating: DynamicObject = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {
+                "name": "terminating-pod",
+                "namespace": "team-a",
+                "uid": "terminating-pod-uid",
+                "deletionTimestamp": "2025-01-01T00:00:00Z"
+            }
+        }))
+        .unwrap();
+        assert!(matches!(
+            watch_modified_operation(&terminating),
+            ResourceDeltaOperation::Deleted
+        ));
     }
 
     #[tokio::test]
