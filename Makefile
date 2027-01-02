@@ -26,12 +26,14 @@ rust-test:
 test:
 	npm --prefix frontend run typecheck
 	npm --prefix frontend run lint
+	npm --prefix frontend run test
 	npm --prefix frontend run build
 	cargo test --manifest-path src-tauri/Cargo.toml
 
 check:
 	npm --prefix frontend run typecheck
 	npm --prefix frontend run lint
+	npm --prefix frontend run test
 	npm --prefix frontend run build
 	cargo fmt --manifest-path src-tauri/Cargo.toml --check
 	cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings

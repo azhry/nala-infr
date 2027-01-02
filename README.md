@@ -4,7 +4,7 @@ A lightweight, fast desktop workspace for inspecting and operating Kubernetes re
 
 ## Current status
 
-This repository is at the **bootstrap** stage. The desktop app currently shows the product name, version, and the developer command summary. It does not yet load kubeconfig, connect to clusters, or include Kubernetes views; those capabilities arrive in later milestones.
+The desktop app now provides a **native workbench shell** backed by Rust-owned connection and shell-state commands. It restores window bounds, the last valid context, namespace selection, and up to 8 open kind tabs; auto-connects a valid saved context once; lets you switch kubeconfig contexts and namespaces (including a shell-only **All namespaces** selection); shows actionable first-run, disconnected, connecting, reconnecting, and error states; and offers an accessible command palette (`Ctrl`/`Cmd` + `K`). Resource lists are not implemented yet, so kind tabs show an honest placeholder with no fake rows. Cluster credentials and kubeconfig files stay in the Rust process.
 
 ## Prerequisites
 
@@ -52,7 +52,7 @@ Or run `make install`.
 make dev
 ```
 
-`tauri dev` runs the Vite dev server on `http://localhost:5175` and launches the Tauri shell with live frontend reload. For frontend-only UI work, `npm --prefix frontend run dev` serves the React shell in a browser with static fallback metadata until the Tauri binding is present.
+`tauri dev` runs the Vite dev server on `http://localhost:5175` and launches the Tauri shell with live frontend reload. For frontend-only UI work, `npm --prefix frontend run dev` serves the React shell in a browser with preview IPC (no cluster calls); use the Tauri window for real connection and shell-state behavior.
 
 ## Commands
 
@@ -61,10 +61,11 @@ make dev
 | `make install` | Install root and frontend dependencies with `npm ci`. |
 | `make dev` | Run the Tauri desktop app with frontend live reload. |
 | `make build` | Build the native desktop executable with `tauri build --no-bundle`. |
-| `make check` | Run frontend typecheck, lint, and build plus Rust format check, clippy, and tests. |
-| `make test` | Run frontend typecheck, lint, and build plus Rust unit tests. |
+| `make check` | Run frontend typecheck, lint, tests, and build plus Rust format check, clippy, and tests. |
+| `make test` | Run frontend typecheck, lint, tests, and build plus Rust unit tests. |
 | `make typecheck` | Run TypeScript type checking with `tsc --noEmit`. |
 | `make lint` | Run ESLint over the frontend with zero warnings allowed. |
+| `npm --prefix frontend run test` | Run Vitest + React Testing Library shell tests once. |
 | `make rust-check` | Run `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`. |
 | `make rust-test` | Run `cargo test` for the Tauri crate. |
 
@@ -73,6 +74,7 @@ Direct equivalents are also available:
 ```bash
 npm --prefix frontend run typecheck
 npm --prefix frontend run lint
+npm --prefix frontend run test
 npm --prefix frontend run build
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
@@ -84,14 +86,16 @@ npm run build
 
 ## Frontend
 
-The frontend is a Vite + React 19 + TypeScript single page. `frontend/src/App.tsx` calls the Tauri command `invoke<AppInfo>('app_info')` when `isTauri()` is true and falls back to static metadata (`Nala Infr`, `0.1.0-dev`) in a plain browser preview. The UI does not import generated bindings or read local files.
+The frontend is a Vite + React 19 + TypeScript single page with a dark-first Nala design system. `frontend/src/App.tsx` creates a `ShellController` from `frontend/src/shell/state.ts`, which uses `frontend/src/shell/ipc.ts` for typed Tauri `invoke`/`listen` calls (`list_contexts`, `connect_context`, `disconnect_context`, `connection_status`, `list_namespaces`, `switch_namespace`, `get_shell_state`, `save_shell_state`, `cluster:contexts-updated`, `cluster:connection-status`). The workbench layout lives in `frontend/src/shell/ShellLayout.tsx`, the command palette in `frontend/src/shell/CommandPalette.tsx`, tokens in `frontend/src/styles/tokens.css`, and shell styles in `frontend/src/shell/shell.css`. A plain browser preview uses a safe preview IPC and does not read local files or contact clusters.
+
+Tests run with Vitest + React Testing Library + jsdom (`npm --prefix frontend run test` or `npm --prefix frontend run test -- --run`). CSS/layout, responsive off-canvas navigation below 760 px, reduced-motion behavior, and real Tauri IPC are verified against the desktop window.
 
 ## CI and artifacts
 
 `.github/workflows/ci.yml` runs on pull requests and pushes to `main`:
 
 - **rust** (Ubuntu): installs the Tauri system libraries and stable Rust toolchain, then runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`.
-- **frontend** (Ubuntu): `npm ci`, TypeScript typecheck, ESLint, and Vite production build.
+- **frontend** (Ubuntu): `npm --prefix frontend ci`, TypeScript typecheck, ESLint, Vitest tests, and Vite production build.
 - **windows-build** (Windows): installs Node.js, the local Tauri CLI, frontend dependencies, and Rust stable, runs `npm run build` (`tauri build --no-bundle`), and uploads `src-tauri/target/release/nala-infr.exe` as the `nala-infr-windows` artifact.
 
 Build outputs (`src-tauri/target/`, `src-tauri/gen/`), `node_modules/`, `frontend/node_modules/`, `frontend/dist` files other than `.gitkeep`, and local logs are excluded from Git.
