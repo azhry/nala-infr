@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { ResourceTable } from '../resource-table/ResourceTable'
 import type { ResourceKindView, WorkloadKindId } from './resourceController'
 import { ResourceDetailDrawer } from './ResourceDetailDrawer'
@@ -12,9 +12,16 @@ type WorkloadPanelProps = {
   label: string
   view: ResourceKindView
   namespaceScope: string | null
+  namespaceControl?: ReactNode
 }
 
-export function WorkloadPanel({ kind, label, view, namespaceScope }: WorkloadPanelProps) {
+export function WorkloadPanel({
+  kind,
+  label,
+  view,
+  namespaceScope,
+  namespaceControl,
+}: WorkloadPanelProps) {
   const [detail, setDetail] = useState<{ uid: string; name: string } | null>(null)
 
   const scopedRows =
@@ -49,43 +56,47 @@ export function WorkloadPanel({ kind, label, view, namespaceScope }: WorkloadPan
       : `No ${label.toLowerCase()} in namespace "${namespaceScope}".`
 
   const summary = kind === 'pods' ? summarizePods(scopedRows) : null
+  const podSummary =
+    summary && !loading && !fullError ? (
+      <section className="pod-summary" aria-label="Pod status summary">
+        <dl className="pod-summary-list">
+          <div>
+            <dt>Total pods</dt>
+            <dd>{summary.total}</dd>
+          </div>
+          <div>
+            <dt>Running</dt>
+            <dd>{summary.running}</dd>
+          </div>
+          <div>
+            <dt>Unhealthy</dt>
+            <dd>{summary.unhealthy}</dd>
+          </div>
+          <div>
+            <dt>Needs attention</dt>
+            <dd>{summary.needsAttention}</dd>
+          </div>
+        </dl>
+      </section>
+    ) : null
+  const notices =
+    syncingNotice || errorNotice ? (
+      <>
+        {syncingNotice ? (
+          <div className="banner banner-info workload-notice" role="status">
+            <span>{syncingNotice}</span>
+          </div>
+        ) : null}
+        {errorNotice ? (
+          <div className="banner banner-warning workload-notice" role="status">
+            <span>{errorNotice}</span>
+          </div>
+        ) : null}
+      </>
+    ) : null
 
   return (
     <div className="workload-panel">
-      {summary && !loading && !fullError ? (
-        <section className="pod-summary" aria-label="Pod status summary">
-          <dl className="pod-summary-list">
-            <div>
-              <dt>Total pods</dt>
-              <dd>{summary.total}</dd>
-            </div>
-            <div>
-              <dt>Running</dt>
-              <dd>{summary.running}</dd>
-            </div>
-            <div>
-              <dt>Unhealthy</dt>
-              <dd>{summary.unhealthy}</dd>
-            </div>
-            <div>
-              <dt>Needs attention</dt>
-              <dd>{summary.needsAttention}</dd>
-            </div>
-          </dl>
-        </section>
-      ) : null}
-
-      {syncingNotice ? (
-        <div className="banner banner-info workload-notice" role="status">
-          <span>{syncingNotice}</span>
-        </div>
-      ) : null}
-      {errorNotice ? (
-        <div className="banner banner-warning workload-notice" role="status">
-          <span>{errorNotice}</span>
-        </div>
-      ) : null}
-
       <ResourceTable<WorkloadTableRow>
         kindId={kind}
         label={label}
@@ -95,6 +106,9 @@ export function WorkloadPanel({ kind, label, view, namespaceScope }: WorkloadPan
         loading={loading}
         error={tableError}
         namespaceScope={namespaceScope}
+        namespaceControl={namespaceControl}
+        summary={podSummary}
+        notices={notices}
         actions={{
           label: 'Actions',
           disabledReason: READ_ONLY_ACTION_REASON,

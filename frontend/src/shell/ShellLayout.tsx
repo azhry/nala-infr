@@ -6,6 +6,7 @@ import {
   useState,
   useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
 } from 'react'
 import {
   KIND_GROUPS,
@@ -14,6 +15,8 @@ import {
   kindGroupLabel,
   kindLabel,
   tabDomId,
+  type KindGroupId,
+  type ResourceKindId,
 } from './catalog'
 import { CommandPalette } from './CommandPalette'
 import { buildPaletteCommands } from './palette'
@@ -93,6 +96,99 @@ function currentNamespaceLabel(snapshot: ShellSnapshot): string {
   return 'No namespace'
 }
 
+const RAIL_TARGETS: Record<KindGroupId, ResourceKindId> = {
+  workloads: 'pods',
+  network: 'services',
+  config: 'config_maps',
+  storage: 'persistent_volume_claims',
+  cluster: 'namespaces',
+}
+
+function GroupIcon({ group }: { group: KindGroupId }) {
+  return (
+    <svg
+      className="group-icon"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      focusable="false"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      {group === 'workloads' ? (
+        <>
+          <rect x="2" y="2" width="5" height="5" rx="0.5" />
+          <rect x="9" y="2" width="5" height="5" rx="0.5" />
+          <rect x="2" y="9" width="5" height="5" rx="0.5" />
+          <rect x="9" y="9" width="5" height="5" rx="0.5" />
+        </>
+      ) : group === 'network' ? (
+        <>
+          <circle cx="8" cy="8" r="5.5" />
+          <path d="M2.5 8h11M8 2.5c1.8 1.7 2.7 3.5 2.7 5.5S9.8 11.8 8 13.5C6.2 11.8 5.3 10 5.3 8S6.2 4.2 8 2.5Z" />
+        </>
+      ) : group === 'config' ? (
+        <>
+          <path d="M3 4h10M3 8h10M3 12h10" />
+          <circle cx="6" cy="4" r="1.2" fill="currentColor" stroke="none" />
+          <circle cx="10" cy="8" r="1.2" fill="currentColor" stroke="none" />
+          <circle cx="5" cy="12" r="1.2" fill="currentColor" stroke="none" />
+        </>
+      ) : group === 'storage' ? (
+        <>
+          <ellipse cx="8" cy="3.5" rx="5" ry="2" />
+          <path d="M3 3.5v4c0 1.1 2.2 2 5 2s5-.9 5-2v-4M3 7.5v4c0 1.1 2.2 2 5 2s5-.9 5-2v-4" />
+        </>
+      ) : (
+        <>
+          <path d="M8 1.8 13.4 4.8v6.4L8 14.2 2.6 11.2V4.8L8 1.8Z" />
+          <path d="M2.6 4.8 8 7.8l5.4-3M8 7.8v6.4" />
+        </>
+      )}
+    </svg>
+  )
+}
+
+function ContextIcon() {
+  return (
+    <svg
+      className="context-icon"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      focusable="false"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <circle cx="8" cy="8" r="5.5" />
+      <path d="M2.5 8h11M8 2.5c1.8 1.7 2.7 3.5 2.7 5.5S9.8 11.8 8 13.5C6.2 11.8 5.3 10 5.3 8S6.2 4.2 8 2.5Z" />
+    </svg>
+  )
+}
+
+function KindGlyph() {
+  return (
+    <svg
+      className="tab-glyph"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      focusable="false"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M8 1.8 13.2 4.7v6.6L8 14.2 2.8 11.3V4.7L8 1.8Z" />
+      <path d="M2.8 4.7 8 7.6l5.2-2.9M8 7.6v6.6" />
+    </svg>
+  )
+}
+
 // ---- Context switcher -------------------------------------------------------
 
 type ContextSwitcherProps = {
@@ -138,9 +234,9 @@ function ContextSwitcher({
 
   if (list.length === 0) {
     return (
-      <span className="topbar-summary" title="Active kubeconfig context">
-        <span className="control-label">Context</span>
-        <span className="control-value">{displayName}</span>
+      <span className="context-fallback" title="Active kubeconfig context">
+        <ContextIcon />
+        <span className="context-name">{displayName}</span>
       </span>
     )
   }
@@ -183,8 +279,8 @@ function ContextSwitcher({
         aria-label={`Context: ${displayName}`}
         onClick={() => onOpenChange(!open)}
       >
-        <span className="control-label">Context</span>
-        <span className="control-value">{displayName}</span>
+        <ContextIcon />
+        <span className="context-name">{displayName}</span>
         <span className="chevron" aria-hidden="true">
           ▾
         </span>
@@ -255,7 +351,7 @@ function NamespaceSelector({ controller, snapshot }: NamespaceSelectorProps) {
 
   return (
     <label className="namespace-picker">
-      <span className="control-label">Namespace</span>
+      <span className="sr-only">Namespace</span>
       <span className="select-wrap">
         <select
           className="namespace-select"
@@ -559,6 +655,10 @@ function TabStrip({ controller, snapshot }: TabStripProps) {
   if (tabs.length === 0) {
     return null
   }
+  const tabContext =
+    snapshot.connection.state === 'connected' || snapshot.connection.state === 'reconnecting'
+      ? snapshot.connection.context
+      : (snapshot.contexts?.current_context ?? null)
 
   const handleTabKeyDown = (
     event: ReactKeyboardEvent<HTMLButtonElement>,
@@ -605,11 +705,19 @@ function TabStrip({ controller, snapshot }: TabStripProps) {
               className="tab-button"
               aria-selected={active}
               aria-controls={panelDom}
+              aria-label={label}
               tabIndex={active ? 0 : -1}
               onClick={() => controller.activateTab(tab.id)}
               onKeyDown={(event) => handleTabKeyDown(event, index)}
             >
-              {label}
+              <KindGlyph />
+              <span className="tab-label">{label}</span>
+              {tabContext ? (
+                <span className="tab-context" aria-hidden="true">
+                  {' '}
+                  - {tabContext}
+                </span>
+              ) : null}
             </button>
             <button
               type="button"
@@ -630,22 +738,33 @@ type TabContentProps = {
   snapshot: ShellSnapshot
   resourceSnapshot: ResourceCacheSnapshot
   namespaceScope: string | null
+  namespaceControl: ReactNode
 }
 
-function TabContent({ snapshot, resourceSnapshot, namespaceScope }: TabContentProps) {
+function TabContent({
+  snapshot,
+  resourceSnapshot,
+  namespaceScope,
+  namespaceControl,
+}: TabContentProps) {
   const [benchmarkOpen, setBenchmarkOpen] = useState(false)
   const activeTab = snapshot.shell.open_tabs.find(
     (tab) => tab.id === snapshot.shell.active_tab_id,
   )
   if (!activeTab) {
     return (
-      <section className="workspace-empty" aria-label="Workspace">
-        <h2>Select a resource kind</h2>
-        <p>
-          Choose a kind from the sidebar, or press <kbd>Ctrl</kbd> <kbd>K</kbd> to search
-          commands.
-        </p>
-      </section>
+      <>
+        {namespaceControl ? (
+          <div className="resource-table-toolbar workspace-toolbar">{namespaceControl}</div>
+        ) : null}
+        <section className="workspace-empty" aria-label="Workspace">
+          <h2>Select a resource kind</h2>
+          <p>
+            Choose a kind from the sidebar, or press <kbd>Ctrl</kbd> <kbd>K</kbd> to search
+            commands.
+          </p>
+        </section>
+      </>
     )
   }
 
@@ -673,11 +792,29 @@ function TabContent({ snapshot, resourceSnapshot, namespaceScope }: TabContentPr
             label={label}
             view={resourceSnapshot.kinds[kind]}
             namespaceScope={namespaceScope}
+            namespaceControl={namespaceControl}
           />
         </div>
       </section>
     )
   }
+  const scopeNotice = (
+    <div className="kind-unavailable-notice">
+      <p className="kind-scope-title">Resource data is unavailable for this kind.</p>
+      <p className="state-detail">
+        {definition
+          ? `This shell has no ${label.toLowerCase()} resource-list source yet. The table is empty until a resource-data boundary is implemented.`
+          : 'This shell has no resource-list source for this kind yet.'}
+      </p>
+      {import.meta.env.DEV && !benchmarkOpen ? (
+        <div className="resource-table-dev-tools">
+          <button type="button" onClick={() => setBenchmarkOpen(true)}>
+            Open synthetic 10,000-row benchmark
+          </button>
+        </div>
+      ) : null}
+    </div>
+  )
   return (
     <section
       className="kind-panel"
@@ -691,23 +828,11 @@ function TabContent({ snapshot, resourceSnapshot, namespaceScope }: TabContentPr
         <h2>{label}</h2>
       </header>
       <div className="kind-panel-body">
-        <p className="kind-scope-title">Resource data is unavailable for this kind.</p>
-        <p className="state-detail">
-          {definition
-            ? `This shell has no ${label.toLowerCase()} resource-list source yet. The table is empty until a resource-data boundary is implemented.`
-            : 'This shell has no resource-list source for this kind yet.'}
-        </p>
-        {import.meta.env.DEV ? (
-          <div className="resource-table-dev-tools">
-            {benchmarkOpen ? null : (
-              <button type="button" onClick={() => setBenchmarkOpen(true)}>
-                Open synthetic 10,000-row benchmark
-              </button>
-            )}
-          </div>
-        ) : null}
         {benchmarkOpen && import.meta.env.DEV ? (
-          <ResourceTableBenchmark onClose={() => setBenchmarkOpen(false)} />
+          <>
+            {scopeNotice}
+            <ResourceTableBenchmark onClose={() => setBenchmarkOpen(false)} />
+          </>
         ) : (
           <ResourceTable<ResourceTableRow>
             key={activeTab.id}
@@ -716,6 +841,8 @@ function TabContent({ snapshot, resourceSnapshot, namespaceScope }: TabContentPr
             rows={EMPTY_RESOURCE_ROWS}
             columns={COMMON_RESOURCE_COLUMNS}
             emptyMessage="No resource data is available for this kind yet."
+            namespaceControl={namespaceControl}
+            notices={scopeNotice}
           />
         )}
       </div>
@@ -741,6 +868,7 @@ export function ShellLayout({ controller }: ShellLayoutProps) {
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [contextMenuOpen, setContextMenuOpen] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [collapsedGroups, setCollapsedGroups] = useState<Partial<Record<KindGroupId, boolean>>>({})
   const [disconnectedBenchmarkOpen, setDisconnectedBenchmarkOpen] = useState(false)
 
   const navToggleRef = useRef<HTMLButtonElement>(null)
@@ -819,9 +947,15 @@ export function ShellLayout({ controller }: ShellLayoutProps) {
     return active?.kind ?? null
   })()
 
+  const activeGroup =
+    activeKind && isKnownKind(activeKind) ? kindDefinition(activeKind)?.group ?? null : null
   const isConnected = snapshot.connection.state === 'connected'
   const activeTab = snapshot.shell.open_tabs.find(
     (tab) => tab.id === snapshot.shell.active_tab_id,
+  )
+  const avatarInitial = connectedContext ? connectedContext.charAt(0).toUpperCase() : 'N'
+  const namespaceControl = (
+    <NamespaceSelector controller={controller} snapshot={snapshot} />
   )
 
   return (
@@ -845,9 +979,85 @@ export function ShellLayout({ controller }: ShellLayoutProps) {
             </span>
             <span className="brand-name">Nala Infr</span>
           </div>
+          <span
+            className={`status-pill topbar-status tone-${connectionTone(snapshot.connection)}`}
+            role="status"
+            aria-label={`Connection status: ${connectionLabel(snapshot.connection)}`}
+          >
+            <span className="status-dot" aria-hidden="true" />
+            <span>{connectionLabel(snapshot.connection)}</span>
+          </span>
         </div>
 
         <div className="topbar-controls">
+          <button
+            type="button"
+            className="command-trigger"
+            aria-keyshortcuts="Control+K Meta+K"
+            onClick={() => setPaletteOpen(true)}
+          >
+            <svg
+              className="command-trigger-icon"
+              viewBox="0 0 16 16"
+              aria-hidden="true"
+              focusable="false"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.3"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M5.5 5.5 2.8 8l2.7 2.5M10.5 5.5 13.2 8l-2.7 2.5M9.3 3.5 6.7 12.5" />
+            </svg>
+            <span className="sr-only">Commands</span>
+            <kbd className="command-trigger-kbd">Ctrl K</kbd>
+          </button>
+          <span className="topbar-avatar" aria-hidden="true">
+            {avatarInitial}
+          </span>
+        </div>
+      </header>
+
+      <div className="shell-body">
+        <nav className="icon-rail" aria-label="Resource groups">
+          <span className="icon-rail-logo" aria-hidden="true">
+            <GroupIcon group="cluster" />
+          </span>
+          {KIND_GROUPS.map((group) => {
+            const active = activeGroup === group.id
+            return (
+              <button
+                key={group.id}
+                type="button"
+                className={`icon-rail-button${active ? ' is-active' : ''}`}
+                aria-label={`Open ${group.label}`}
+                title={group.label}
+                aria-current={active ? 'true' : undefined}
+                data-group={group.id}
+                onClick={() => controller.openKindTab(RAIL_TARGETS[group.id])}
+              >
+                <GroupIcon group={group.id} />
+              </button>
+            )
+          })}
+        </nav>
+
+        <aside
+          id="shell-sidebar"
+          className={`sidebar${sidebarOpen ? ' is-open' : ''}`}
+          aria-label="Resource navigation"
+        >
+          <div className="sidebar-header">
+            <span className="sidebar-title">Navigator</span>
+            <button
+              type="button"
+              className="sidebar-close"
+              aria-label="Close sidebar"
+              onClick={() => closeSidebar(true)}
+            >
+              <span aria-hidden="true">×</span>
+            </button>
+          </div>
           <div className="context-area" ref={contextAreaRef}>
             <ContextSwitcher
               controller={controller}
@@ -858,72 +1068,57 @@ export function ShellLayout({ controller }: ShellLayoutProps) {
               onOpenChange={setContextMenuOpen}
             />
           </div>
-
-          <span
-            className={`status-pill tone-${connectionTone(snapshot.connection)}`}
-            role="status"
-            aria-label={`Connection status: ${connectionLabel(snapshot.connection)}`}
-          >
-            <span className="status-dot" aria-hidden="true" />
-            <span>{connectionLabel(snapshot.connection)}</span>
-          </span>
-
-          <NamespaceSelector controller={controller} snapshot={snapshot} />
-
-          <button
-            type="button"
-            className="command-trigger"
-            aria-keyshortcuts="Control+K Meta+K"
-            onClick={() => setPaletteOpen(true)}
-          >
-            <span className="command-trigger-label">Commands</span>
-            <kbd className="command-trigger-kbd">Ctrl K</kbd>
-          </button>
-        </div>
-      </header>
-
-      <div className="shell-body">
-        <aside
-          id="shell-sidebar"
-          className={`sidebar${sidebarOpen ? ' is-open' : ''}`}
-          aria-label="Resource navigation"
-        >
-          <div className="sidebar-header">
-            <span className="sidebar-title">Resources</span>
-            <button
-              type="button"
-              className="sidebar-close"
-              aria-label="Close sidebar"
-              onClick={() => closeSidebar(true)}
-            >
-              <span aria-hidden="true">×</span>
-            </button>
-          </div>
           <nav className="sidebar-nav" aria-label="Resource kinds">
-            {KIND_GROUPS.map((group) => (
-              <section key={group.id} className="sidebar-group" aria-labelledby={`group-${group.id}`}>
-                <h2 id={`group-${group.id}`} className="sidebar-group-title">
-                  {group.label}
-                </h2>
-                <ul className="sidebar-list">
-                  {group.kinds.map((kind) => (
-                    <li key={kind.id}>
-                      <button
-                        type="button"
-                        className={`nav-item${activeKind === kind.id ? ' is-active' : ''}`}
-                        aria-current={activeKind === kind.id ? 'page' : undefined}
-                        onClick={() => {
-                          controller.openKindTab(kind.id)
-                          closeSidebar(true)
-                        }}
-                      >
-                        {kind.label}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            ))}
+            {KIND_GROUPS.map((group) => {
+              const collapsed = collapsedGroups[group.id] === true
+              return (
+                <section
+                  key={group.id}
+                  className={`sidebar-group${collapsed ? ' is-collapsed' : ''}`}
+                  aria-labelledby={`group-${group.id}`}
+                >
+                  <h2 id={`group-${group.id}`} className="sidebar-group-title">
+                    <button
+                      type="button"
+                      className="sidebar-group-toggle"
+                      aria-expanded={!collapsed}
+                      aria-controls={`group-${group.id}-kinds`}
+                      onClick={() =>
+                        setCollapsedGroups((current) => ({
+                          ...current,
+                          [group.id]: !collapsed,
+                        }))
+                      }
+                    >
+                      <span className="group-chevron" aria-hidden="true">
+                        {collapsed ? '▸' : '▾'}
+                      </span>
+                      <GroupIcon group={group.id} />
+                      <span>{group.label}</span>
+                    </button>
+                  </h2>
+                  {collapsed ? null : (
+                    <ul id={`group-${group.id}-kinds`} className="sidebar-list">
+                      {group.kinds.map((kind) => (
+                        <li key={kind.id}>
+                          <button
+                            type="button"
+                            className={`nav-item${activeKind === kind.id ? ' is-active' : ''}`}
+                            aria-current={activeKind === kind.id ? 'page' : undefined}
+                            onClick={() => {
+                              controller.openKindTab(kind.id)
+                              closeSidebar(true)
+                            }}
+                          >
+                            {kind.label}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              )
+            })}
           </nav>
         </aside>
         {sidebarOpen ? (
@@ -1014,6 +1209,7 @@ export function ShellLayout({ controller }: ShellLayoutProps) {
               snapshot={snapshot}
               resourceSnapshot={resourceSnapshot}
               namespaceScope={activeWorkloadNamespace(snapshot)}
+              namespaceControl={namespaceControl}
             />
           ) : (
             <StatePanel

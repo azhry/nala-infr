@@ -55,7 +55,7 @@ button:disabled {
 }
 
 ::selection {
-  background: rgba(76, 141, 255, 0.35);
+  background: var(--color-selection);
   color: #ffffff;
 }
 
@@ -69,10 +69,14 @@ kbd {
   padding: 0.08rem 0.32rem;
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-sm);
-  background: var(--color-input);
+  background: var(--color-surface);
   color: var(--color-text);
   font-size: 0.72em;
   line-height: 1.4;
+}
+
+* {
+  scrollbar-color: #3d4043 transparent;
 }
 
 .sr-only {

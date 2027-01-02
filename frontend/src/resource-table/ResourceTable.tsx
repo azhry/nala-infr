@@ -6,6 +6,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from 'react'
 import { deriveRows } from './deriveRows'
 import {
@@ -33,6 +34,9 @@ export type ResourceTableProps<Row extends ResourceTableRow> = {
   loading?: boolean
   error?: string | null
   namespaceScope?: string | null
+  namespaceControl?: ReactNode
+  summary?: ReactNode
+  notices?: ReactNode
   actions?: ResourceTableActionsConfig
   onScroll?: () => void
   onSelectionChange?: (selectedUids: readonly string[]) => void
@@ -41,7 +45,7 @@ export type ResourceTableProps<Row extends ResourceTableRow> = {
 
 const OVERSCAN_ROWS = 8
 const VIEWPORT_HEIGHT = 360
-const VIRTUAL_WINDOW_HEIGHT = 1200
+const VIRTUAL_WINDOW_HEIGHT = 1400
 
 function clampWidth(width: number, minimum = 80): number {
   return Math.max(minimum, Math.min(800, width))
@@ -87,6 +91,9 @@ export function ResourceTable<Row extends ResourceTableRow>({
   loading = false,
   error = null,
   namespaceScope,
+  namespaceControl,
+  summary,
+  notices,
   actions,
   onScroll,
   onSelectionChange,
@@ -207,7 +214,7 @@ export function ResourceTable<Row extends ResourceTableRow>({
   )
 
   const density: ResourceTableDensity = preferences.density
-  const rowHeight = density === 'compact' ? 26 : 30
+  const rowHeight = density === 'compact' ? 27 : 35
   const windowSize = Math.ceil(VIRTUAL_WINDOW_HEIGHT / rowHeight) + OVERSCAN_ROWS * 2
   const maxStartIndex = Math.max(0, visibleRows.length - windowSize)
   const startIndex = Math.min(
@@ -326,25 +333,30 @@ export function ResourceTable<Row extends ResourceTableRow>({
   }
 
   const emptyCellCount = visibleColumns.length + 1
+  const hasNamespaceControl = namespaceControl !== undefined && namespaceControl !== null
+  const resolvedPlaceholder = hasNamespaceControl ? 'Search ' + label + '...' : searchPlaceholder
   return (
     <section className={'resource-table-shell density-' + density}>
       <div className="resource-table-toolbar">
+        {hasNamespaceControl ? namespaceControl : null}
         {scopedNamespace === null ? (
-          <label className="resource-table-filter">
-            <span className="sr-only">Namespace filter</span>
-            <select
-              aria-label="Filter by namespace"
-              value={namespace}
-              onChange={(event) => setNamespace(event.currentTarget.value)}
-            >
-              <option value="__all__">All namespaces</option>
-              {namespaceOptions.map((value) => (
-                <option key={value} value={value}>
-                  {value}
-                </option>
-              ))}
-            </select>
-          </label>
+          hasNamespaceControl ? null : (
+            <label className="resource-table-filter">
+              <span className="sr-only">Namespace filter</span>
+              <select
+                aria-label="Filter by namespace"
+                value={namespace}
+                onChange={(event) => setNamespace(event.currentTarget.value)}
+              >
+                <option value="__all__">All namespaces</option>
+                {namespaceOptions.map((value) => (
+                  <option key={value} value={value}>
+                    {value}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )
         ) : (
           <div
             className="resource-table-scope"
@@ -358,12 +370,23 @@ export function ResourceTable<Row extends ResourceTableRow>({
         )}
         <label className="resource-table-search">
           <span className="sr-only">{searchCopy}</span>
+          <svg
+            className="resource-table-search-icon"
+            viewBox="0 0 20 20"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <path
+              d="M8.5 3a5.5 5.5 0 1 0 3.4 9.8l4.1 4.1 1.4-1.4-4.1-4.1A5.5 5.5 0 0 0 8.5 3Zm0 2a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7Z"
+              fill="currentColor"
+            />
+          </svg>
           <input
             type="search"
             aria-label={searchCopy}
             value={query}
             onChange={(event) => setQuery(event.currentTarget.value)}
-            placeholder={searchPlaceholder}
+            placeholder={resolvedPlaceholder}
           />
         </label>
         <label className="resource-table-filter">
@@ -466,8 +489,6 @@ export function ResourceTable<Row extends ResourceTableRow>({
               ? label + ' could not be loaded.'
               : visibleRows.length.toLocaleString() +
                 ' ' +
-                label.toLowerCase() +
-                ' ' +
                 (visibleRows.length === 1 ? 'item' : 'items')}
         </div>
         {actions ? (
@@ -492,6 +513,10 @@ export function ResourceTable<Row extends ResourceTableRow>({
           </div>
         ) : null}
       </div>
+
+      {summary}
+
+      {notices}
 
       <div
         className="resource-table-viewport"
@@ -682,7 +707,7 @@ export function ResourceTable<Row extends ResourceTableRow>({
           </tbody>
         </table>
       </div>
-      <p className="resource-table-selection" aria-live="polite">
+      <p className="resource-table-selection sr-only" aria-live="polite">
         {selectedUids.size === 0
           ? 'No rows selected'
           : selectedUids.size.toLocaleString() + (selectedUids.size === 1 ? ' row selected' : ' rows selected')}

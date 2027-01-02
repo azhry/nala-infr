@@ -324,13 +324,14 @@ describe('Connected workbench', () => {
       'true',
     )
 
-    await user.selectOptions(namespaceSelect, 'default')
+    const currentNamespaceSelect = screen.getByRole('combobox', { name: 'Namespace' })
+    await user.selectOptions(currentNamespaceSelect, 'default')
     await waitFor(() => expect(switchNamespace).toHaveBeenCalledWith('default'))
     expect(screen.getByText(/connected to/i)).toHaveTextContent('Connected to minikube')
     expect(await screen.findByText(/namespace:/i)).toHaveTextContent('Namespace: default')
 
     const callsBeforeAll = switchNamespace.mock.calls.length
-    await user.selectOptions(namespaceSelect, '__all__')
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Namespace' }), '__all__')
     await waitFor(() =>
       expect(screen.getByRole('combobox', { name: 'Namespace' })).toHaveValue('__all__'),
     )
@@ -598,6 +599,90 @@ describe('Command palette and keyboard navigation', () => {
       'aria-expanded',
       'false',
     )
+  })
+
+  it('opens representative kind tabs from the icon rail and tracks the active group', async () => {
+    const user = userEvent.setup()
+    await waitForConnected()
+
+    const rail = screen.getByRole('navigation', { name: 'Resource groups' })
+    expect(rail.querySelector('.icon-rail-logo')).not.toBeNull()
+    const targets = [
+      ['Open Workloads', 'Workloads', 'Pods'],
+      ['Open Network', 'Network', 'Services'],
+      ['Open Config', 'Config', 'ConfigMaps'],
+      ['Open Storage', 'Storage', 'PersistentVolumeClaims'],
+      ['Open Cluster', 'Cluster', 'Namespaces'],
+    ] as const
+
+    for (const [buttonName, groupLabel, tabLabel] of targets) {
+      const button = within(rail).getByRole('button', { name: buttonName })
+      expect(button).toHaveAttribute('title', groupLabel)
+      await user.click(button)
+      const tab = await screen.findByRole('tab', { name: tabLabel })
+      expect(tab).toHaveAttribute('aria-selected', 'true')
+      await waitFor(() => {
+        const activeButton = within(rail).getByRole('button', { name: buttonName })
+        expect(activeButton).toHaveClass('is-active')
+        expect(activeButton).toHaveAttribute('aria-current', 'true')
+      })
+      for (const [otherName] of targets) {
+        if (otherName !== buttonName) {
+          expect(within(rail).getByRole('button', { name: otherName })).not.toHaveClass(
+            'is-active',
+          )
+        }
+      }
+    }
+  })
+
+  it('keeps context in the Navigator and one authoritative namespace selector in the workspace toolbar', async () => {
+    const user = userEvent.setup()
+    await waitForConnected()
+
+    const header = screen.getByRole('banner', { name: 'Workspace header' })
+    expect(within(header).getByText('Nala Infr')).toBeInTheDocument()
+    expect(
+      within(header).getByRole('status', { name: /connection status: connected/i }),
+    ).toBeInTheDocument()
+    expect(within(header).getByRole('button', { name: /commands/i })).toBeInTheDocument()
+    expect(header.querySelector('.topbar-avatar')).toHaveAttribute('aria-hidden', 'true')
+    expect(within(header).queryByRole('button', { name: /context:/i })).not.toBeInTheDocument()
+    expect(within(header).queryByRole('combobox')).not.toBeInTheDocument()
+
+    const sidebar = screen.getByRole('complementary', { name: 'Resource navigation' })
+    expect(within(sidebar).getByText('Navigator')).toBeInTheDocument()
+    expect(
+      within(sidebar).getByRole('button', { name: 'Context: minikube' }),
+    ).toBeInTheDocument()
+    expect(within(sidebar).queryByRole('combobox')).not.toBeInTheDocument()
+
+    expect(await screen.findByRole('combobox', { name: 'Namespace' })).toBeInTheDocument()
+    expect(screen.getAllByRole('combobox', { name: 'Namespace' })).toHaveLength(1)
+
+    await user.click(within(sidebar).getByRole('button', { name: 'Pods' }))
+    const panel = await screen.findByRole('tabpanel', { name: 'Pods' })
+    expect(within(panel).getByRole('combobox', { name: 'Namespace' })).toBeInTheDocument()
+    expect(screen.getAllByRole('combobox', { name: 'Namespace' })).toHaveLength(1)
+    expect(screen.queryByRole('combobox', { name: 'Filter by namespace' })).not.toBeInTheDocument()
+  })
+
+  it('collapses and expands Navigator groups while keeping accessible headings', async () => {
+    const user = userEvent.setup()
+    await waitForConnected()
+
+    const heading = screen.getByRole('heading', { name: 'Workloads' })
+    const toggle = within(heading).getByRole('button', { name: 'Workloads' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: 'Pods' })).toBeInTheDocument()
+
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('button', { name: 'Pods' })).not.toBeInTheDocument()
+
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: 'Pods' })).toBeInTheDocument()
   })
 })
 
@@ -868,7 +953,7 @@ describe('Workload views', () => {
   it('shows empty and scoped empty states distinctly from loading and error', async () => {
     const first = await renderWorkloadTab({ snapshots: { pods: resourceSnapshot('pods', []) } })
     expect(await screen.findByText('No pods found.')).toBeInTheDocument()
-    expect(screen.getByText('0 pods items')).toBeInTheDocument()
+    expect(screen.getByText('0 items')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(first.getResourceSnapshot).toHaveBeenCalledTimes(7)
     cleanup()
@@ -1110,13 +1195,18 @@ describe('Workload views', () => {
     })
     expect(await screen.findByText('pod-alpha')).toBeInTheDocument()
     expect(screen.getByText('pod-beta')).toBeInTheDocument()
-    expect(screen.getByRole('combobox', { name: 'Filter by namespace' })).toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'Filter by namespace' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: /Namespace scope:/ })).not.toBeInTheDocument()
     expect(getResourceSnapshot).toHaveBeenCalledTimes(7)
 
     await user.selectOptions(screen.getByRole('combobox', { name: 'Namespace' }), 'alpha')
     await waitFor(() => expect(screen.queryByText('pod-beta')).not.toBeInTheDocument())
     expect(screen.getByText('pod-alpha')).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Namespace' })).toHaveValue('alpha')
     expect(screen.queryByRole('combobox', { name: 'Filter by namespace' })).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('group', { name: 'Namespace scope: alpha (read-only)' }),
+    ).toBeInTheDocument()
     expect(getResourceSnapshot).toHaveBeenCalledTimes(7)
 
     emitResourceDelta(
@@ -1137,7 +1227,8 @@ describe('Workload views', () => {
 
     await user.selectOptions(screen.getByRole('combobox', { name: 'Namespace' }), '__all__')
     expect(await screen.findByText('pod-gamma')).toBeInTheDocument()
-    expect(screen.getByRole('combobox', { name: 'Filter by namespace' })).toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'Filter by namespace' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: /Namespace scope:/ })).not.toBeInTheDocument()
     expect(getResourceSnapshot).toHaveBeenCalledTimes(7)
   })
 
@@ -1245,5 +1336,57 @@ describe('Workload views', () => {
     await user.click(backdrop as HTMLElement)
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(getResourceSnapshot).toHaveBeenCalledTimes(7)
+  })
+
+  it('shows the connection context suffix in tabs without changing their accessible names', async () => {
+    await renderWorkloadTab()
+    const tab = await screen.findByRole('tab', { name: 'Pods' })
+    expect(tab).toHaveTextContent('Pods - minikube')
+    expect(tab).toHaveAccessibleName('Pods')
+    expect(tab.querySelector('.tab-context')).toHaveAttribute('aria-hidden', 'true')
+  })
+
+  it('places workload controls in one Lens toolbar alongside the read-only scope indicator', async () => {
+    await renderWorkloadTab({
+      namespaceSelection: { kind: 'namespace', name: 'alpha' },
+      snapshots: {
+        pods: resourceSnapshot('pods', [
+          resourceRow('pods', {
+            name: 'pod-a',
+            namespace: 'alpha',
+            uid: 'uid-toolbar-a',
+            status: 'Running',
+            age: '2m',
+            metrics: { containers_ready: '1/1', restart_count: '0', node: 'node-a' },
+          }),
+        ]),
+      },
+    })
+    expect(await screen.findByText('pod-a')).toBeInTheDocument()
+    const panel = screen.getByRole('tabpanel', { name: 'Pods' })
+    const toolbar = panel.querySelector('.resource-table-toolbar') as HTMLElement | null
+    expect(toolbar).not.toBeNull()
+    const controls = within(toolbar as HTMLElement)
+    expect(controls.getByRole('combobox', { name: 'Namespace' })).toHaveValue('alpha')
+    expect(controls.getByRole('searchbox', { name: /search pods/i })).toHaveAttribute(
+      'placeholder',
+      'Search Pods...',
+    )
+    expect(controls.getByRole('combobox', { name: 'Filter by status' })).toBeInTheDocument()
+    expect(controls.getByRole('combobox', { name: 'Row density' })).toBeInTheDocument()
+    expect(controls.getByText('Columns')).toBeInTheDocument()
+    expect(controls.getByRole('button', { name: 'Clear filters' })).toBeInTheDocument()
+    expect(controls.getByRole('status')).toHaveTextContent('1 item')
+    const actions = controls.getByRole('button', { name: 'Actions' })
+    expect(actions).toBeDisabled()
+    expect(actions).toHaveAccessibleDescription(/Actions are disabled in this read-only workload view/)
+    expect(
+      controls.getByText('Actions are disabled in this read-only workload view. No cluster mutations are available.'),
+    ).toBeInTheDocument()
+    expect(
+      controls.getByRole('group', { name: 'Namespace scope: alpha (read-only)' }),
+    ).toHaveTextContent('Namespace: alpha')
+    expect(screen.getAllByRole('combobox', { name: 'Namespace' })).toHaveLength(1)
+    expect(screen.queryByRole('combobox', { name: 'Filter by namespace' })).not.toBeInTheDocument()
   })
 })

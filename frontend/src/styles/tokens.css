@@ -1,57 +1,64 @@
 /*
- * Nala Infr dark-first design tokens.
- * Lens-inspired flat dark palette. All foreground/background pairings are
- * chosen to meet WCAG 2.1 AA (4.5:1 text, 3:1 large text and non-text UI)
- * on the surfaces defined below.
+ * Nala Infr Lens-style dark design tokens.
+ * Flat charcoal chrome with a compact blue status bar. Foreground/background
+ * pairings target WCAG 2.1 AA on the surfaces defined below.
  */
 :root {
   color-scheme: dark;
 
   /* Surfaces */
-  --color-bg: #1b1b1b;
-  --color-bg-elevated: #1e1e1e;
-  --color-surface: #232323;
-  --color-surface-raised: #262626;
-  --color-surface-hover: #2b2b2b;
-  --color-input: #242424;
-  --color-panel-header: #282828;
-  --color-overlay: rgba(0, 0, 0, 0.62);
+  --color-bg: #1f2123;
+  --color-bg-elevated: #1f2123;
+  --color-chrome: #181a1c;
+  --color-surface: #232527;
+  --color-surface-raised: #252526;
+  --color-surface-hover: #282a2d;
+  --color-input: #1b1d1f;
+  --color-panel-header: #202224;
+  --color-selection: #094771;
+  --color-overlay: rgba(0, 0, 0, 0.55);
 
   /* Borders */
-  --color-border: #333333;
-  --color-border-strong: #3a3a3a;
-  --color-row-border: #2f2f2f;
+  --color-border: #2d2f31;
+  --color-border-strong: #383b3e;
+  --color-row-border: #2c2e30;
 
-  /* Text: contrast on --color-bg / --color-surface is >= 4.5:1 */
-  --color-text: #d6d6d6;
-  --color-text-muted: #9a9a9a;
-  --color-text-subtle: #949494;
+  /* Text */
+  --color-text: #d4d6d8;
+  --color-text-muted: #9a9d9f;
+  --color-text-subtle: #8b8e91;
 
-  /* Brand accent */
-  --color-accent: #4c8dff;
-  --color-accent-strong: #6aa1ff;
-  --color-accent-soft: rgba(76, 141, 255, 0.14);
-  --color-accent-border: rgba(76, 141, 255, 0.48);
-  --color-primary: #4c8dff;
-  --color-primary-hover: #6aa1ff;
-  --color-on-primary: #0b0b0b;
-  --color-link: #5f9cff;
+  /* Blue accent */
+  --color-accent: #2d82ce;
+  --color-accent-strong: #4b9bff;
+  --color-accent-soft: rgba(45, 130, 206, 0.16);
+  --color-accent-border: rgba(75, 155, 255, 0.45);
+  --color-primary: #2d82ce;
+  --color-primary-hover: #3d8fd0;
+  --color-on-primary: #ffffff;
+  --color-link: #4b9bff;
 
   /* Semantic status */
-  --color-positive: #6fbf73;
-  --color-progress: #6aa1ff;
-  --color-warning: #e0a84f;
-  --color-warning-text: #e8b86a;
-  --color-warning-bg: rgba(224, 168, 79, 0.12);
-  --color-warning-border: rgba(224, 168, 79, 0.4);
+  --color-positive: #57ab5a;
+  --color-positive-bright: #4ec96b;
+  --color-progress: #4b9bff;
+  --color-warning: #d7a648;
+  --color-warning-text: #d7a648;
+  --color-warning-bg: rgba(215, 166, 72, 0.1);
+  --color-warning-border: rgba(215, 166, 72, 0.38);
   --color-danger: #e06c75;
-  --color-danger-text: #f18b92;
-  --color-danger-bg: rgba(224, 108, 117, 0.13);
-  --color-danger-border: rgba(224, 108, 117, 0.45);
+  --color-danger-text: #e06c75;
+  --color-danger-bg: rgba(224, 108, 117, 0.1);
+  --color-danger-border: rgba(224, 108, 117, 0.38);
   --color-info-text: #9cc0ff;
 
-  /* Focus ring: >= 3:1 against all surfaces and buttons */
-  --color-focus: #7ab4ff;
+  /* Status bar */
+  --color-statusbar: #2a75b3;
+  --color-statusbar-text: #ffffff;
+  --color-statusbar-border: #245f92;
+
+  /* Focus ring */
+  --color-focus: #3794ff;
 
   /* Typography */
   --font-sans: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont,
@@ -65,17 +72,21 @@
   --space-4: 1rem;
   --space-5: 1.5rem;
   --radius-sm: 2px;
-  --radius-md: 3px;
-  --radius-lg: 4px;
-  --radius-pill: 4px;
+  --radius-md: 2px;
+  --radius-lg: 3px;
+  --radius-pill: 2px;
 
   /* Layout */
-  --sidebar-width: 224px;
-  --topbar-min-height: 38px;
+  --rail-width: 48px;
+  --sidebar-width: 210px;
+  --topbar-min-height: 35px;
+  --tabstrip-height: 36px;
+  --toolbar-height: 40px;
+  --statusbar-height: 22px;
 
   /* Elevation */
-  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.32);
-  --shadow-lg: 0 12px 28px rgba(0, 0, 0, 0.45);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.36);
+  --shadow-lg: 0 12px 28px rgba(0, 0, 0, 0.5);
 
   /* Motion */
   --transition-fast: 100ms ease;

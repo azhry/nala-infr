@@ -95,7 +95,7 @@ describe('ResourceTable', () => {
     await userEvent.setup().type(screen.getByRole('searchbox'), 'no-such-item')
     expect(await screen.findByText('No resources match the current filters.')).toBeInTheDocument()
     await userEvent.setup().click(screen.getByRole('button', { name: 'Clear filters' }))
-    expect(await screen.findByText('3 services items')).toBeInTheDocument()
+    expect(await screen.findByText('3 items')).toBeInTheDocument()
   })
 
   it('debounces local search, filters by namespace and status, and clears all filters', async () => {
@@ -104,13 +104,13 @@ describe('ResourceTable', () => {
 
     const search = screen.getByRole('searchbox')
     await user.type(search, 'gateway')
-    expect(await screen.findByText('2 services items')).toBeInTheDocument()
+    expect(await screen.findByText('2 items')).toBeInTheDocument()
     await user.selectOptions(screen.getByRole('combobox', { name: 'Filter by namespace' }), 'apps')
     await user.selectOptions(screen.getByRole('combobox', { name: 'Filter by status' }), 'Ready')
-    expect(screen.getByText('2 services items')).toBeInTheDocument()
+    expect(screen.getByText('2 items')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Clear filters' }))
-    expect(await screen.findByText('3 services items')).toBeInTheDocument()
+    expect(await screen.findByText('3 items')).toBeInTheDocument()
     expect(search).toHaveValue('')
   })
 
@@ -188,7 +188,7 @@ describe('ResourceTable', () => {
     expect(screen.getByText('synthetic-service-09999')).toBeInTheDocument()
 
     await user.type(screen.getByRole('searchbox'), 'synthetic-service-00001')
-    expect(await screen.findByText('1 synthetic services item')).toBeInTheDocument()
+    expect(await screen.findByText('1 item')).toBeInTheDocument()
     expect(screen.getByText('synthetic-service-00001')).toBeInTheDocument()
   })
 
@@ -254,7 +254,7 @@ describe('ResourceTable', () => {
       <ResourceTable kindId="scoped" label="Pods" rows={rows} columns={columns} />,
     )
     await user.selectOptions(screen.getByRole('combobox', { name: 'Filter by namespace' }), 'jobs')
-    expect(screen.getByText('1 pods item')).toBeInTheDocument()
+    expect(screen.getByText('1 item')).toBeInTheDocument()
 
     const scopedRows = rows.filter((row) => row.namespace === 'apps')
     rerender(
@@ -273,7 +273,7 @@ describe('ResourceTable', () => {
     expect(within(appsScope).getByText('Namespace:')).toBeInTheDocument()
     expect(within(appsScope).getByText('apps')).toBeInTheDocument()
     expect(within(appsScope).getByText('Read-only scope')).toBeInTheDocument()
-    expect(screen.getByText('2 pods items')).toBeInTheDocument()
+    expect(screen.getByText('2 items')).toBeInTheDocument()
 
     rerender(
       <ResourceTable
@@ -288,7 +288,7 @@ describe('ResourceTable', () => {
       name: 'Namespace scope: jobs (read-only)',
     })
     expect(within(jobsScope).getByText('jobs')).toBeInTheDocument()
-    expect(screen.getByText('1 pods item')).toBeInTheDocument()
+    expect(screen.getByText('1 item')).toBeInTheDocument()
     expect(screen.getByText('batch-runner')).toBeInTheDocument()
 
     // Empty and filtered-empty states remain consistent in scoped use.
@@ -316,6 +316,26 @@ describe('ResourceTable', () => {
     expect(await screen.findByText('No resources match the current filters.')).toBeInTheDocument()
   })
 
+  it('renders a shell namespace slot in place of the local filter and uses the kind placeholder', () => {
+    render(
+      <ResourceTable
+        kindId="services"
+        label="Services"
+        rows={rows}
+        columns={columns}
+        namespaceControl={
+          <select aria-label="Namespace" defaultValue="apps">
+            <option value="apps">apps</option>
+          </select>
+        }
+      />,
+    )
+
+    expect(screen.getByRole('combobox', { name: 'Namespace' })).toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'Filter by namespace' })).not.toBeInTheDocument()
+    expect(screen.getByRole('searchbox')).toHaveAttribute('placeholder', 'Search Services...')
+  })
+
   it('uses truthful name and namespace search copy when rows have no labels', async () => {
     const user = userEvent.setup()
     const labelFree = rows.map(({ uid, name, namespace, status, age, sequence }) => ({
@@ -335,7 +355,7 @@ describe('ResourceTable', () => {
     expect(screen.queryByText(/label/i)).not.toBeInTheDocument()
 
     await user.type(search, 'jobs')
-    expect(await screen.findByText('1 pods item')).toBeInTheDocument()
+    expect(await screen.findByText('1 item')).toBeInTheDocument()
     expect(screen.getByText('batch-runner')).toBeInTheDocument()
   })
 
