@@ -1664,6 +1664,7 @@ mod tests {
         );
         assert_eq!(error_snapshot.rows.len(), 1);
         assert_eq!(error_snapshot.rows[0].name, "kept-pod");
+        let error_sequence = error_event.1["sequence"].as_u64().unwrap_or(0);
         assert_safe_json(&log);
         state
             .lock()
@@ -1675,7 +1676,7 @@ mod tests {
             name == RESOURCE_CACHE_DELTA_EVENT
                 && payload["kind"] == "pods"
                 && payload["sync_state"] == "synced"
-                && payload["sequence"].as_u64().unwrap_or(0) > 1
+                && payload["sequence"].as_u64().unwrap_or(0) > error_sequence
         })
         .await;
         let synced_snapshot = manager
