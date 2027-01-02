@@ -95,7 +95,7 @@ describe('ResourceTable', () => {
     await userEvent.setup().type(screen.getByRole('searchbox'), 'no-such-item')
     expect(await screen.findByText('No resources match the current filters.')).toBeInTheDocument()
     await userEvent.setup().click(screen.getByRole('button', { name: 'Clear filters' }))
-    expect(await screen.findByText('3 services items')).toBeInTheDocument()
+    expect(await screen.findByText('3 items')).toBeInTheDocument()
   })
 
   it('debounces local search, filters by namespace and status, and clears all filters', async () => {
@@ -104,13 +104,13 @@ describe('ResourceTable', () => {
 
     const search = screen.getByRole('searchbox')
     await user.type(search, 'gateway')
-    expect(await screen.findByText('2 services items')).toBeInTheDocument()
+    expect(await screen.findByText('2 items')).toBeInTheDocument()
     await user.selectOptions(screen.getByRole('combobox', { name: 'Filter by namespace' }), 'apps')
     await user.selectOptions(screen.getByRole('combobox', { name: 'Filter by status' }), 'Ready')
-    expect(screen.getByText('2 services items')).toBeInTheDocument()
+    expect(screen.getByText('2 items')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Clear filters' }))
-    expect(await screen.findByText('3 services items')).toBeInTheDocument()
+    expect(await screen.findByText('3 items')).toBeInTheDocument()
     expect(search).toHaveValue('')
   })
 
@@ -188,7 +188,7 @@ describe('ResourceTable', () => {
     expect(screen.getByText('synthetic-service-09999')).toBeInTheDocument()
 
     await user.type(screen.getByRole('searchbox'), 'synthetic-service-00001')
-    expect(await screen.findByText('1 synthetic services item')).toBeInTheDocument()
+    expect(await screen.findByText('1 item')).toBeInTheDocument()
     expect(screen.getByText('synthetic-service-00001')).toBeInTheDocument()
   })
 
@@ -209,6 +209,232 @@ describe('ResourceTable', () => {
     expect(elapsedMs).toBeLessThanOrEqual(50)
     expect(syntheticRows[0]).toBe(firstRow)
     expect(syntheticRows.slice(0, 20)).toEqual(sourceOrder)
+  })
+
+  it('activates rows with click and Enter while checkbox and Space only select', async () => {
+    const user = userEvent.setup()
+    const onRowActivate = vi.fn()
+    render(
+      <ResourceTable
+        kindId="workloads"
+        label="Pods"
+        rows={rows}
+        columns={columns}
+        onRowActivate={onRowActivate}
+      />,
+    )
+
+    const firstRow = screen.getByRole('row', { name: /edge-api/ })
+    await user.click(within(firstRow).getByText('edge-api'))
+    expect(onRowActivate).toHaveBeenCalledTimes(1)
+    expect(onRowActivate).toHaveBeenLastCalledWith(rows[0])
+
+    const checkbox = screen.getByRole('checkbox', { name: 'Select edge-api' })
+    await user.click(checkbox)
+    expect(checkbox).toBeChecked()
+    expect(onRowActivate).toHaveBeenCalledTimes(1)
+
+    firstRow.focus()
+    await user.keyboard('{Enter}')
+    expect(onRowActivate).toHaveBeenCalledTimes(2)
+    expect(checkbox).toBeChecked()
+
+    await user.keyboard(' ')
+    expect(checkbox).not.toBeChecked()
+    expect(onRowActivate).toHaveBeenCalledTimes(2)
+
+    await user.keyboard(' ')
+    expect(checkbox).toBeChecked()
+    expect(onRowActivate).toHaveBeenCalledTimes(2)
+  })
+
+  it('replaces the local namespace selector with a read-only scope indicator and resets a stale local filter', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(
+      <ResourceTable kindId="scoped" label="Pods" rows={rows} columns={columns} />,
+    )
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Filter by namespace' }), 'jobs')
+    expect(screen.getByText('1 item')).toBeInTheDocument()
+
+    const scopedRows = rows.filter((row) => row.namespace === 'apps')
+    rerender(
+      <ResourceTable
+        kindId="scoped"
+        label="Pods"
+        rows={scopedRows}
+        columns={columns}
+        namespaceScope="apps"
+      />,
+    )
+    expect(screen.queryByRole('combobox', { name: 'Filter by namespace' })).not.toBeInTheDocument()
+    const appsScope = screen.getByRole('group', {
+      name: 'Namespace scope: apps (read-only)',
+    })
+    expect(within(appsScope).getByText('Namespace:')).toBeInTheDocument()
+    expect(within(appsScope).getByText('apps')).toBeInTheDocument()
+    expect(within(appsScope).getByText('Read-only scope')).toBeInTheDocument()
+    expect(screen.getByText('2 items')).toBeInTheDocument()
+
+    rerender(
+      <ResourceTable
+        kindId="scoped"
+        label="Pods"
+        rows={rows.filter((row) => row.namespace === 'jobs')}
+        columns={columns}
+        namespaceScope="jobs"
+      />,
+    )
+    const jobsScope = screen.getByRole('group', {
+      name: 'Namespace scope: jobs (read-only)',
+    })
+    expect(within(jobsScope).getByText('jobs')).toBeInTheDocument()
+    expect(screen.getByText('1 item')).toBeInTheDocument()
+    expect(screen.getByText('batch-runner')).toBeInTheDocument()
+
+    // Empty and filtered-empty states remain consistent in scoped use.
+    rerender(
+      <ResourceTable
+        kindId="scoped"
+        label="Pods"
+        rows={[]}
+        columns={columns}
+        namespaceScope="jobs"
+        emptyMessage="No pods in namespace jobs."
+      />,
+    )
+    expect(screen.getByText('No pods in namespace jobs.')).toBeInTheDocument()
+    rerender(
+      <ResourceTable
+        kindId="scoped"
+        label="Pods"
+        rows={rows.filter((row) => row.namespace === 'apps')}
+        columns={columns}
+        namespaceScope="apps"
+      />,
+    )
+    await user.type(screen.getByRole('searchbox'), 'no-such-pod')
+    expect(await screen.findByText('No resources match the current filters.')).toBeInTheDocument()
+  })
+
+  it('renders a shell namespace slot in place of the local filter and uses the kind placeholder', () => {
+    render(
+      <ResourceTable
+        kindId="services"
+        label="Services"
+        rows={rows}
+        columns={columns}
+        namespaceControl={
+          <select aria-label="Namespace" defaultValue="apps">
+            <option value="apps">apps</option>
+          </select>
+        }
+      />,
+    )
+
+    expect(screen.getByRole('combobox', { name: 'Namespace' })).toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'Filter by namespace' })).not.toBeInTheDocument()
+    expect(screen.getByRole('searchbox')).toHaveAttribute('placeholder', 'Search Services...')
+  })
+
+  it('uses truthful name and namespace search copy when rows have no labels', async () => {
+    const user = userEvent.setup()
+    const labelFree = rows.map(({ uid, name, namespace, status, age, sequence }) => ({
+      uid,
+      name,
+      namespace,
+      status,
+      age,
+      sequence,
+    }))
+    render(<ResourceTable kindId="pods" label="Pods" rows={labelFree} columns={columns} />)
+
+    const search = screen.getByRole('searchbox', {
+      name: 'Search pods by name or namespace',
+    })
+    expect(search).toHaveAttribute('placeholder', 'Search name or namespace…')
+    expect(screen.queryByText(/label/i)).not.toBeInTheDocument()
+
+    await user.type(search, 'jobs')
+    expect(await screen.findByText('1 item')).toBeInTheDocument()
+    expect(screen.getByText('batch-runner')).toBeInTheDocument()
+  })
+
+  it('renders accessible text health emphasis and a disabled actions affordance', () => {
+    const healthRows: TestRow[] = [
+      {
+        ...rows[0],
+        health: { tone: 'unhealthy', label: 'Unhealthy', detail: 'Phase Pending' },
+      },
+      {
+        ...rows[1],
+        health: { tone: 'healthy', label: 'Healthy' },
+      },
+    ]
+    render(
+      <ResourceTable
+        kindId="pods-health"
+        label="Pods"
+        rows={healthRows}
+        columns={columns}
+        actions={{
+          label: 'Actions',
+          disabledReason: 'Read-only workload view.',
+        }}
+      />,
+    )
+
+    const unhealthyRow = screen.getByRole('row', { name: /edge-api/ })
+    expect(unhealthyRow).toHaveAttribute('data-health', 'unhealthy')
+    expect(within(unhealthyRow).getByText('Unhealthy')).toBeVisible()
+    const badge = within(unhealthyRow).getByLabelText('Health: Unhealthy')
+    expect(badge).toHaveAttribute('data-health', 'unhealthy')
+    expect(badge).toHaveClass('tone-unhealthy')
+    expect(badge).toHaveAttribute('title', 'Phase Pending')
+    const glyph = badge.querySelector('.resource-table-health-glyph')
+    expect(glyph).not.toBeNull()
+    expect(glyph).toHaveAttribute('aria-hidden', 'true')
+
+    const healthyRow = screen.getByRole('row', { name: /batch-runner/ })
+    expect(healthyRow).toHaveAttribute('data-health', 'healthy')
+
+    const actions = screen.getByRole('button', { name: 'Actions' })
+    expect(actions).toBeDisabled()
+    expect(actions).toHaveAttribute('aria-disabled', 'true')
+    expect(actions).toHaveAttribute('title', 'Read-only workload view.')
+    expect(actions).toHaveAccessibleDescription('Read-only workload view.')
+    const reason = screen.getByText('Read-only workload view.')
+    expect(reason).toBeVisible()
+    expect(reason).toHaveClass('resource-table-actions-note')
+  })
+
+  it('shows a compact disabled actions summary while keeping the full reason accessible', () => {
+    const reason =
+      'Actions are disabled in this read-only workload view. No cluster mutations are available.'
+    render(
+      <ResourceTable
+        kindId="pods-actions-summary"
+        label="Pods"
+        rows={rows}
+        columns={columns}
+        actions={{
+          label: 'Actions',
+          disabledReason: reason,
+          disabledSummary: 'Read-only',
+        }}
+      />,
+    )
+
+    const actions = screen.getByRole('button', { name: 'Actions' })
+    expect(actions).toBeDisabled()
+    expect(actions).toHaveAttribute('aria-disabled', 'true')
+    expect(actions).toHaveAttribute('title', reason)
+    expect(actions).toHaveAccessibleDescription(reason)
+
+    const summary = screen.getByText('Read-only')
+    expect(summary).toBeVisible()
+    expect(summary).toHaveClass('resource-table-actions-summary')
+    expect(summary).toHaveAttribute('title', reason)
+    expect(screen.getByText(reason)).toHaveClass('sr-only')
   })
 
   it('supports accessible sort, column visibility/order, and density preferences', async () => {

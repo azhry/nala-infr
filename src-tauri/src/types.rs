@@ -41,6 +41,7 @@ pub enum ResourceSyncState {
     Pending,
     Syncing,
     Synced,
+    Error,
 }
 
 /// Renderer-safe projection of one Kubernetes object.
@@ -66,6 +67,8 @@ pub struct ResourceSnapshot {
     pub kind: ResourceKind,
     pub namespace: Option<String>,
     pub sync_state: ResourceSyncState,
+    /// Safe terminal list error for this kind, cleared after a successful list/reconcile.
+    pub error: Option<AppError>,
     /// State revision used to discard any event that was already reflected in this snapshot.
     pub sequence: u64,
     pub rows: Vec<ResourceRow>,
@@ -94,6 +97,9 @@ pub struct ResourceDeltaBatch {
     pub sequence: u64,
     pub kind: ResourceKind,
     pub namespace: Option<String>,
+    pub sync_state: ResourceSyncState,
+    pub error: Option<AppError>,
+    /// Empty for state-only notices.
     pub changes: Vec<ResourceDeltaChange>,
 }
 
@@ -239,5 +245,50 @@ mod tests {
         assert_eq!(json["context"], "ctx");
         assert_eq!(json["error"]["code"], "rbac_forbidden");
         assert_eq!(json["error"]["message"], ErrorCode::RbacForbidden.message());
+    }
+
+    #[test]
+    fn resource_snapshot_and_state_only_batch_serialize_contract_fields() {
+        let snapshot = ResourceSnapshot {
+            context: "ctx".to_string(),
+            generation: 3,
+            kind: ResourceKind::Pods,
+            namespace: None,
+            sync_state: ResourceSyncState::Error,
+            error: Some(ErrorCode::RbacForbidden.into()),
+            sequence: 9,
+            rows: Vec::new(),
+        };
+        let json = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(json["sync_state"], "error");
+        assert_eq!(json["error"]["code"], "rbac_forbidden");
+        assert_eq!(json["error"]["message"], ErrorCode::RbacForbidden.message());
+        assert_eq!(json["sequence"], 9);
+        assert_eq!(json["rows"], serde_json::json!([]));
+
+        let synced = ResourceSnapshot {
+            sync_state: ResourceSyncState::Synced,
+            error: None,
+            ..snapshot.clone()
+        };
+        let json = serde_json::to_value(&synced).unwrap();
+        assert_eq!(json["sync_state"], "synced");
+        assert!(json["error"].is_null());
+
+        let batch = ResourceDeltaBatch {
+            context: "ctx".to_string(),
+            generation: 3,
+            sequence: 10,
+            kind: ResourceKind::CronJobs,
+            namespace: None,
+            sync_state: ResourceSyncState::Error,
+            error: Some(ErrorCode::OperationTimeout.into()),
+            changes: Vec::new(),
+        };
+        let json = serde_json::to_value(&batch).unwrap();
+        assert_eq!(json["sync_state"], "error");
+        assert_eq!(json["error"]["code"], "operation_timeout");
+        assert_eq!(json["changes"], serde_json::json!([]));
+        assert!(json["namespace"].is_null());
     }
 }

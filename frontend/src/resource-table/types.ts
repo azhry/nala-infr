@@ -1,5 +1,13 @@
 import type { ReactNode } from 'react'
 
+export type ResourceHealthTone = 'healthy' | 'unhealthy' | 'attention' | 'neutral'
+
+export type ResourceRowHealth = {
+  tone: ResourceHealthTone
+  label: string
+  detail?: string
+}
+
 export type ResourceTableRow = {
   uid: string
   name: string
@@ -7,6 +15,22 @@ export type ResourceTableRow = {
   labels?: Readonly<Record<string, string>>
   status?: string | null
   age?: string | null
+  metrics?: Readonly<Record<string, string>>
+  health?: ResourceRowHealth
+}
+
+export type ResourceActionIntent = {
+  action: string
+  selectedUids: readonly string[]
+}
+
+export type ResourceActionHandler = (intent: ResourceActionIntent) => void | Promise<void>
+
+export type ResourceTableActionsConfig = {
+  label?: string
+  disabledReason: string
+  disabledSummary?: string
+  onIntent?: ResourceActionHandler
 }
 
 export type ResourceTableSort = {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { waitFor } from '@testing-library/react'
 import { ShellController, sanitizeShellUiState } from './state'
 import { safeAppError } from './ipc'
@@ -35,6 +35,10 @@ function savedState(overrides: Partial<ShellUiState> = {}): ShellUiState {
     ...overrides,
   }
 }
+
+beforeEach(() => {
+  sessionStorage.clear()
+})
 
 describe('sanitizeShellUiState', () => {
   it('drops unknown kinds, duplicates and mismatched ids, caps at 8, and clears invalid active tabs', () => {

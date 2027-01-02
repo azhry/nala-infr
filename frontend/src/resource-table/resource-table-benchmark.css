@@ -1,73 +1,85 @@
 .resource-table-benchmark {
-  display: grid;
-  gap: 0.7rem;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .resource-table-benchmark-header {
   display: flex;
-  align-items: start;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 10px;
+  flex: 0 0 auto;
 }
 
 .resource-table-benchmark-header h3 {
-  margin: 0.3rem 0;
-  font-size: 1rem;
+  margin: 0 0 2px;
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .resource-table-benchmark-header p {
   max-width: 54rem;
   margin: 0;
   color: var(--color-text-muted);
-  font-size: 0.78rem;
-  line-height: 1.5;
+  font-size: 11.5px;
+  line-height: 1.45;
 }
 
 .resource-table-benchmark-badge {
   display: inline-flex;
-  min-height: 24px;
+  min-height: 20px;
   align-items: center;
-  padding: 0 0.55rem;
+  padding: 0 6px;
   border: 1px solid var(--color-warning-border);
-  border-radius: var(--radius-pill);
-  background: var(--color-warning-bg);
-  color: var(--color-warning-text);
-  font-size: 0.64rem;
-  font-weight: 750;
-  letter-spacing: 0.045em;
-  text-transform: uppercase;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-warning);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 .resource-table-benchmark-close,
 .resource-table-benchmark-metrics button {
-  min-height: 32px;
-  padding: 0 0.7rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-input);
   color: var(--color-text);
   cursor: pointer;
-  font-size: 0.76rem;
-  font-weight: 650;
+  font-size: 11.5px;
+  font-weight: 500;
 }
 
 .resource-table-benchmark-close:hover,
 .resource-table-benchmark-metrics button:hover {
   background: var(--color-surface-hover);
+  border-color: #43474b;
 }
 
 .resource-table-benchmark-metrics {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0.6rem 1rem;
+  flex: 0 0 auto;
+  gap: 4px 12px;
 }
 
 .resource-table-benchmark-metrics p {
   margin: 0;
   color: var(--color-text-muted);
-  font-size: 0.75rem;
+  font-size: 11.5px;
+}
+
+.resource-table-benchmark > .resource-table-shell {
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 @media (max-width: 720px) {

@@ -105,6 +105,14 @@ pub struct ClusterManager {
     inner: Arc<ManagerInner>,
 }
 
+fn watch_modified_operation(object: &DynamicObject) -> ResourceDeltaOperation {
+    if object.metadata.deletion_timestamp.is_some() {
+        ResourceDeltaOperation::Deleted
+    } else {
+        ResourceDeltaOperation::Modified
+    }
+}
+
 impl ClusterManager {
     pub fn new(config: ManagerConfig, events: EventSink) -> Self {
         Self {
@@ -776,7 +784,29 @@ impl ClusterManager {
             };
             let list = match listed {
                 Ok(Ok(list)) => list,
-                Ok(Err(_)) | Err(_) => {
+                Ok(Err(error)) => {
+                    store
+                        .set_sync_error(
+                            generation,
+                            cache_epoch,
+                            entry.kind,
+                            classify_kube_error(&error),
+                        )
+                        .await;
+                    if !self.wait_for_cache_retry(&token, &mut attempt).await {
+                        return;
+                    }
+                    continue;
+                }
+                Err(_) => {
+                    store
+                        .set_sync_error(
+                            generation,
+                            cache_epoch,
+                            entry.kind,
+                            ErrorCode::OperationTimeout.into(),
+                        )
+                        .await;
                     if !self.wait_for_cache_retry(&token, &mut attempt).await {
                         return;
                     }
@@ -843,7 +873,7 @@ impl ClusterManager {
                         if !self
                             .apply_watch_object(
                                 scope,
-                                ResourceDeltaOperation::Modified,
+                                watch_modified_operation(&object),
                                 object,
                                 &token,
                                 &delta_sender,
@@ -1426,6 +1456,40 @@ mod tests {
         assert_safe_json(&log);
     }
 
+    #[test]
+    fn watch_modified_operation_removes_objects_with_deletion_timestamp() {
+        let running: DynamicObject = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {
+                "name": "running-pod",
+                "namespace": "team-a",
+                "uid": "running-pod-uid"
+            }
+        }))
+        .unwrap();
+        assert!(matches!(
+            watch_modified_operation(&running),
+            ResourceDeltaOperation::Modified
+        ));
+
+        let terminating: DynamicObject = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {
+                "name": "terminating-pod",
+                "namespace": "team-a",
+                "uid": "terminating-pod-uid",
+                "deletionTimestamp": "2025-01-01T00:00:00Z"
+            }
+        }))
+        .unwrap();
+        assert!(matches!(
+            watch_modified_operation(&terminating),
+            ResourceDeltaOperation::Deleted
+        ));
+    }
+
     #[tokio::test]
     async fn resource_watch_recovers_by_relisting_without_duplicate_rows() {
         let _serial = MANAGER_TEST_LOCK.lock().await;
@@ -1516,6 +1580,242 @@ mod tests {
             })
             .count();
         assert_eq!(pod_additions, 1, "resync emitted a duplicate add");
+
+        manager.disconnect_context().await;
+        assert_eq!(manager.live_task_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn resource_list_error_is_classified_broadcast_and_cleared_after_recovery() {
+        let _serial = MANAGER_TEST_LOCK.lock().await;
+        let pods_path = "/api/v1/pods";
+        let pod = serde_json::json!({
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {
+                "name": "kept-pod",
+                "namespace": "team-a",
+                "uid": "kept-pod-uid"
+            },
+            "spec": {"containers": [{"name": "main"}]},
+            "status": {"phase": "Running", "containerStatuses": []}
+        });
+        let state = Arc::new(StdMutex::new(FakeApiState {
+            resource_lists: HashMap::from([(pods_path.to_string(), vec![pod])]),
+            // First list succeeds; relists after a watch failure stay denied until the test clears them.
+            resource_list_failures: HashMap::from([(
+                pods_path.to_string(),
+                std::iter::once(0)
+                    .chain(std::iter::repeat_n(403, 100))
+                    .collect(),
+            )]),
+            resource_watch_failures: HashMap::from([(pods_path.to_string(), 1)]),
+            ..Default::default()
+        }));
+        let server = start_fake_api(state.clone()).await;
+        let dir = temp_dir("resource-list-error");
+        let path = dir.path().join("config.yaml");
+        std::fs::write(
+            &path,
+            kubeconfig_yaml(
+                "ctx",
+                &[("ctx", "cluster", &format!("http://{}", server.addr), None)],
+                SECRET_TOKEN,
+            ),
+        )
+        .unwrap();
+        let (log, sink) = event_log();
+        let manager = ClusterManager::new(test_config(vec![path]), sink);
+        manager.connect_context("ctx").await.unwrap();
+
+        log.wait_for_event(Duration::from_secs(2), |name, payload| {
+            name == RESOURCE_CACHE_DELTA_EVENT
+                && payload["kind"] == "pods"
+                && payload["sync_state"] == "error"
+                && payload["namespace"].is_null()
+                && payload["changes"] == serde_json::json!([])
+        })
+        .await;
+        let error_event = log
+            .snapshot()
+            .into_iter()
+            .find(|(name, payload)| {
+                name == RESOURCE_CACHE_DELTA_EVENT
+                    && payload["kind"] == "pods"
+                    && payload["sync_state"] == "error"
+                    && payload["namespace"].is_null()
+                    && payload["changes"] == serde_json::json!([])
+            })
+            .expect("pods error event");
+        assert_eq!(error_event.1["error"]["code"], "rbac_forbidden");
+        assert_eq!(error_event.1["namespace"], serde_json::Value::Null);
+        assert_eq!(error_event.1["changes"], serde_json::json!([]));
+        assert!(error_event.1["error"]["message"]
+            .as_str()
+            .is_some_and(|message| !message.is_empty()));
+        let error_snapshot = manager
+            .get_resource_snapshot(ResourceKind::Pods, Some("team-a"))
+            .await
+            .unwrap();
+        assert_eq!(error_snapshot.sync_state, ResourceSyncState::Error);
+        assert_eq!(
+            error_snapshot.error.as_ref().map(|error| error.code),
+            Some(ErrorCode::RbacForbidden)
+        );
+        assert_eq!(error_snapshot.rows.len(), 1);
+        assert_eq!(error_snapshot.rows[0].name, "kept-pod");
+        let error_sequence = error_event.1["sequence"].as_u64().unwrap_or(0);
+        assert_safe_json(&log);
+        state
+            .lock()
+            .unwrap()
+            .resource_list_failures
+            .remove(pods_path);
+
+        log.wait_for_event(Duration::from_secs(3), |name, payload| {
+            name == RESOURCE_CACHE_DELTA_EVENT
+                && payload["kind"] == "pods"
+                && payload["sync_state"] == "synced"
+                && payload["sequence"].as_u64().unwrap_or(0) > error_sequence
+        })
+        .await;
+        let synced_snapshot = manager
+            .get_resource_snapshot(ResourceKind::Pods, Some("team-a"))
+            .await
+            .unwrap();
+        assert_eq!(synced_snapshot.sync_state, ResourceSyncState::Synced);
+        assert!(synced_snapshot.error.is_none());
+        assert_eq!(synced_snapshot.rows.len(), 1);
+        assert_eq!(synced_snapshot.rows[0].name, "kept-pod");
+        assert_safe_json(&log);
+
+        manager.disconnect_context().await;
+        assert_eq!(manager.live_task_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn resource_list_timeout_reports_safe_timeout_error() {
+        let _serial = MANAGER_TEST_LOCK.lock().await;
+        let pods_path = "/api/v1/pods";
+        let state = Arc::new(StdMutex::new(FakeApiState {
+            resource_list_delay_ms: HashMap::from([(pods_path.to_string(), 400)]),
+            ..Default::default()
+        }));
+        let server = start_fake_api(state.clone()).await;
+        let dir = temp_dir("resource-list-timeout");
+        let path = dir.path().join("config.yaml");
+        std::fs::write(
+            &path,
+            kubeconfig_yaml(
+                "ctx",
+                &[("ctx", "cluster", &format!("http://{}", server.addr), None)],
+                SECRET_TOKEN,
+            ),
+        )
+        .unwrap();
+        let (log, sink) = event_log();
+        let mut config = test_config(vec![path]);
+        config.request_timeout = Duration::from_millis(120);
+        let manager = ClusterManager::new(config, sink);
+        manager.connect_context("ctx").await.unwrap();
+
+        log.wait_for_event(Duration::from_secs(2), |name, payload| {
+            name == RESOURCE_CACHE_DELTA_EVENT
+                && payload["kind"] == "pods"
+                && payload["sync_state"] == "error"
+        })
+        .await;
+        let error_event = log
+            .snapshot()
+            .into_iter()
+            .find(|(name, payload)| {
+                name == RESOURCE_CACHE_DELTA_EVENT
+                    && payload["kind"] == "pods"
+                    && payload["sync_state"] == "error"
+            })
+            .expect("pods timeout event");
+        assert_eq!(error_event.1["error"]["code"], "operation_timeout");
+        assert_eq!(
+            error_event.1["error"]["message"],
+            "The Kubernetes operation timed out."
+        );
+        assert_safe_json(&log);
+
+        {
+            let mut state = state.lock().unwrap();
+            state.resource_list_delay_ms.clear();
+            state.resource_lists.insert(
+                pods_path.to_string(),
+                vec![serde_json::json!({
+                    "apiVersion": "v1",
+                    "kind": "Pod",
+                    "metadata": {
+                        "name": "after-timeout",
+                        "namespace": "team-a",
+                        "uid": "after-timeout-uid"
+                    },
+                    "spec": {"containers": [{"name": "main"}]},
+                    "status": {"phase": "Running", "containerStatuses": []}
+                })],
+            );
+        }
+        log.wait_for_event(Duration::from_secs(3), |name, payload| {
+            name == RESOURCE_CACHE_DELTA_EVENT
+                && payload["kind"] == "pods"
+                && payload["sync_state"] == "synced"
+                && payload["changes"]
+                    .as_array()
+                    .is_some_and(|changes| !changes.is_empty())
+        })
+        .await;
+        let snapshot = manager
+            .get_resource_snapshot(ResourceKind::Pods, Some("team-a"))
+            .await
+            .unwrap();
+        assert_eq!(snapshot.sync_state, ResourceSyncState::Synced);
+        assert!(snapshot.error.is_none());
+        assert_eq!(snapshot.rows.len(), 1);
+        assert_eq!(snapshot.rows[0].name, "after-timeout");
+        assert_safe_json(&log);
+
+        manager.disconnect_context().await;
+        assert_eq!(manager.live_task_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn empty_resource_lists_emit_state_only_synced_batches() {
+        let _serial = MANAGER_TEST_LOCK.lock().await;
+        let f = fixture().await;
+        let (log, sink) = event_log();
+        let manager = ClusterManager::new(test_config(vec![f.path.clone()]), sink);
+        manager.connect_context("ctx-a").await.unwrap();
+
+        log.wait_for_event(Duration::from_secs(2), |name, payload| {
+            name == RESOURCE_CACHE_DELTA_EVENT
+                && payload["kind"] == "cron_jobs"
+                && payload["sync_state"] == "synced"
+                && payload["changes"] == serde_json::json!([])
+        })
+        .await;
+        let event = log
+            .snapshot()
+            .into_iter()
+            .find(|(name, payload)| {
+                name == RESOURCE_CACHE_DELTA_EVENT
+                    && payload["kind"] == "cron_jobs"
+                    && payload["sync_state"] == "synced"
+                    && payload["changes"] == serde_json::json!([])
+            })
+            .expect("cronjobs synced state event");
+        assert_eq!(event.1["namespace"], serde_json::Value::Null);
+        assert!(event.1["error"].is_null());
+        let snapshot = manager
+            .get_resource_snapshot(ResourceKind::CronJobs, None)
+            .await
+            .unwrap();
+        assert_eq!(snapshot.sync_state, ResourceSyncState::Synced);
+        assert!(snapshot.error.is_none());
+        assert!(snapshot.rows.is_empty());
 
         manager.disconnect_context().await;
         assert_eq!(manager.live_task_count(), 0);

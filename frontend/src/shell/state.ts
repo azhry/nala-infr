@@ -1,4 +1,5 @@
 import type { UnlistenFn } from '@tauri-apps/api/event'
+import { ResourceController } from '../resources/resourceController'
 import { isKnownKind, kindTabId } from './catalog'
 import { EVENT_NAMES, normalizeError, safeAppError, type ShellIpc } from './ipc'
 import {
@@ -282,6 +283,7 @@ type PendingConnect = {
 
 export class ShellController {
   private readonly ipc: ShellIpc
+  readonly resources: ResourceController
   private snapshot: ShellSnapshot
   private readonly listeners = new Set<() => void>()
   private unlisteners: UnlistenFn[] = []
@@ -305,6 +307,7 @@ export class ShellController {
 
   constructor(ipc: ShellIpc) {
     this.ipc = ipc
+    this.resources = new ResourceController(ipc)
     this.snapshot = {
       ready: false,
       shell: { ...DEFAULT_SHELL_UI_STATE },
@@ -337,6 +340,7 @@ export class ShellController {
     }
     this.started = true
     this.disposed = false
+    this.resources.start()
     const lifecycle = ++this.lifecycle
     void this.initialize(lifecycle)
   }
@@ -349,6 +353,7 @@ export class ShellController {
     for (const unlisten of this.unlisteners.splice(0)) {
       unlisten()
     }
+    this.resources.dispose()
   }
 
   private emit(): void {
@@ -365,6 +370,9 @@ export class ShellController {
       return
     }
     this.snapshot = { ...this.snapshot, ...patch }
+    if (patch.connection !== undefined) {
+      this.resources.setConnection(patch.connection)
+    }
     this.emit()
   }
 
@@ -510,6 +518,7 @@ export class ShellController {
       connection,
       storageNotice,
     }
+    this.resources.setConnection(connection)
     this.emit()
 
     if (shellChanged) {

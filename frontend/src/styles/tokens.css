@@ -1,52 +1,64 @@
 /*
- * Nala Infr dark-first design tokens.
- * All foreground/background pairings are chosen to meet WCAG 2.1 AA (4.5:1 text,
- * 3:1 large text and non-text UI) on the dark surfaces defined below.
+ * Nala Infr Lens-style dark design tokens.
+ * Flat charcoal chrome with a compact blue status bar. Foreground/background
+ * pairings target WCAG 2.1 AA on the surfaces defined below.
  */
 :root {
   color-scheme: dark;
 
   /* Surfaces */
-  --color-bg: #070b13;
-  --color-bg-elevated: #0d1420;
-  --color-surface: #111a28;
-  --color-surface-raised: #172233;
-  --color-surface-hover: #1c2a3d;
-  --color-overlay: rgba(3, 7, 15, 0.68);
+  --color-bg: #1f2123;
+  --color-bg-elevated: #1f2123;
+  --color-chrome: #181a1c;
+  --color-surface: #232527;
+  --color-surface-raised: #252526;
+  --color-surface-hover: #282a2d;
+  --color-input: #1b1d1f;
+  --color-panel-header: #202224;
+  --color-selection: #094771;
+  --color-overlay: rgba(0, 0, 0, 0.55);
 
   /* Borders */
-  --color-border: rgba(148, 163, 184, 0.22);
-  --color-border-strong: rgba(148, 163, 184, 0.42);
+  --color-border: #2d2f31;
+  --color-border-strong: #383b3e;
+  --color-row-border: #2c2e30;
 
-  /* Text: contrast on --color-bg / --color-surface is >= 4.5:1 */
-  --color-text: #e8eef7;
-  --color-text-muted: #a9b9cc;
-  --color-text-subtle: #8ea1b8;
+  /* Text */
+  --color-text: #d4d6d8;
+  --color-text-muted: #9a9d9f;
+  --color-text-subtle: #8b8e91;
 
-  /* Brand accent */
-  --color-accent: #5eead4;
-  --color-accent-strong: #2dd4bf;
-  --color-accent-soft: rgba(45, 212, 191, 0.14);
-  --color-accent-border: rgba(45, 212, 191, 0.42);
-  --color-primary: #2dd4bf;
-  --color-primary-hover: #5eead4;
-  --color-on-primary: #042220;
+  /* Blue accent */
+  --color-accent: #2d82ce;
+  --color-accent-strong: #4f9bd9;
+  --color-accent-soft: rgba(45, 130, 206, 0.16);
+  --color-accent-border: rgba(79, 155, 217, 0.45);
+  --color-primary: #2d82ce;
+  --color-primary-hover: #3d8fd0;
+  --color-on-primary: #ffffff;
+  --color-link: #4f9bd9;
 
   /* Semantic status */
-  --color-positive: #5eead4;
-  --color-progress: #7dd3fc;
-  --color-warning: #fbbf24;
-  --color-warning-text: #fde68a;
-  --color-warning-bg: rgba(251, 191, 36, 0.12);
-  --color-warning-border: rgba(251, 191, 36, 0.4);
-  --color-danger: #f87171;
-  --color-danger-text: #fecaca;
-  --color-danger-bg: rgba(248, 113, 113, 0.14);
-  --color-danger-border: rgba(248, 113, 113, 0.42);
-  --color-info-text: #bae6fd;
+  --color-positive: #57ab5a;
+  --color-positive-bright: #4ec96b;
+  --color-progress: #4b9bff;
+  --color-warning: #d7a648;
+  --color-warning-text: #d7a648;
+  --color-warning-bg: rgba(215, 166, 72, 0.1);
+  --color-warning-border: rgba(215, 166, 72, 0.38);
+  --color-danger: #e06c75;
+  --color-danger-text: #e06c75;
+  --color-danger-bg: rgba(224, 108, 117, 0.1);
+  --color-danger-border: rgba(224, 108, 117, 0.38);
+  --color-info-text: #9cc0ff;
 
-  /* Focus ring: >= 3:1 against all surfaces and buttons */
-  --color-focus: #7dd3fc;
+  /* Status bar */
+  --color-statusbar: #2a75b3;
+  --color-statusbar-text: #ffffff;
+  --color-statusbar-border: #245f92;
+
+  /* Focus ring */
+  --color-focus: #3794ff;
 
   /* Typography */
   --font-sans: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont,
@@ -59,20 +71,24 @@
   --space-3: 0.75rem;
   --space-4: 1rem;
   --space-5: 1.5rem;
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 14px;
-  --radius-pill: 999px;
+  --radius-sm: 2px;
+  --radius-md: 2px;
+  --radius-lg: 3px;
+  --radius-pill: 2px;
 
   /* Layout */
-  --sidebar-width: 232px;
-  --topbar-min-height: 46px;
+  --rail-width: 48px;
+  --sidebar-width: 210px;
+  --topbar-min-height: 48px;
+  --tabstrip-height: 42px;
+  --toolbar-height: 44px;
+  --statusbar-height: 25px;
 
   /* Elevation */
-  --shadow-md: 0 10px 30px rgba(2, 6, 23, 0.35);
-  --shadow-lg: 0 22px 60px rgba(2, 6, 23, 0.55);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.36);
+  --shadow-lg: 0 12px 28px rgba(0, 0, 0, 0.5);
 
   /* Motion */
-  --transition-fast: 120ms ease;
-  --transition-medium: 180ms ease;
+  --transition-fast: 100ms ease;
+  --transition-medium: 150ms ease;
 }

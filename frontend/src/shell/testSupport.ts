@@ -1,9 +1,15 @@
 import type { UnlistenFn } from '@tauri-apps/api/event'
+import type { ResourceKindId } from './catalog'
 import type { ShellIpc } from './ipc'
 import type {
   ConnectionStatus,
   ContextsPayload,
   NamespacesPayload,
+  ResourceDeltaBatch,
+  ResourceDeltaChange,
+  ResourceRow,
+  ResourceSnapshot,
+  ResourceSyncState,
   ShellUiState,
 } from './types'
 
@@ -51,6 +57,68 @@ export function namespacesPayload(
   }
 }
 
+export function resourceRow(
+  kind: ResourceKindId,
+  overrides: Partial<Omit<ResourceRow, 'kind'>> = {},
+): ResourceRow {
+  const name = overrides.name ?? `${kind}-row`
+  return {
+    kind,
+    name,
+    namespace: 'default',
+    uid: `uid-${kind}-${name}`,
+    status: null,
+    age: null,
+    metrics: {},
+    ...overrides,
+  }
+}
+
+export function resourceSnapshot(
+  kind: ResourceKindId,
+  rows: ResourceRow[] = [],
+  overrides: Partial<Omit<ResourceSnapshot, 'kind' | 'rows'>> = {},
+): ResourceSnapshot {
+  return {
+    context: 'minikube',
+    generation: 1,
+    kind,
+    namespace: null,
+    sync_state: 'synced',
+    error: null,
+    sequence: 0,
+    rows,
+    ...overrides,
+  }
+}
+
+export function resourceDeltaBatch(
+  kind: ResourceKindId,
+  changes: ResourceDeltaChange[] = [],
+  overrides: Partial<Omit<ResourceDeltaBatch, 'kind' | 'changes'>> = {},
+): ResourceDeltaBatch {
+  return {
+    context: 'minikube',
+    generation: 1,
+    sequence: 1,
+    kind,
+    namespace: null,
+    sync_state: 'synced',
+    error: null,
+    changes,
+    ...overrides,
+  }
+}
+
+export function statusErrorSnapshot(
+  kind: ResourceKindId,
+  syncState: ResourceSyncState,
+  rows: ResourceRow[] = [],
+  overrides: Partial<Omit<ResourceSnapshot, 'kind' | 'rows' | 'sync_state'>> = {},
+): ResourceSnapshot {
+  return resourceSnapshot(kind, rows, { sync_state: syncState, ...overrides })
+}
+
 export function fakeIpc(overrides: Partial<ShellIpc> = {}): ShellIpc & {
   emit: (event: string, payload: unknown) => void
   listeners: Map<string, Set<(payload: unknown) => void>>
@@ -74,6 +142,7 @@ export function fakeIpc(overrides: Partial<ShellIpc> = {}): ShellIpc & {
         active_tab_id: null,
       } satisfies ShellUiState),
     saveShellState: (state) => Promise.resolve(state),
+    getResourceSnapshot: (kind) => Promise.resolve(resourceSnapshot(kind)),
     listen: (event, handler) => {
       const handlers = listeners.get(event) ?? new Set()
       handlers.add(handler)
