@@ -385,11 +385,14 @@ describe('ResourceTable', () => {
 
     const unhealthyRow = screen.getByRole('row', { name: /edge-api/ })
     expect(unhealthyRow).toHaveAttribute('data-health', 'unhealthy')
-    expect(within(unhealthyRow).getByText('Unhealthy')).toBeInTheDocument()
+    expect(within(unhealthyRow).getByText('Unhealthy')).toBeVisible()
     const badge = within(unhealthyRow).getByLabelText('Health: Unhealthy')
     expect(badge).toHaveAttribute('data-health', 'unhealthy')
     expect(badge).toHaveClass('tone-unhealthy')
-    expect(badge.querySelector('.resource-table-health-dot')).not.toBeNull()
+    expect(badge).toHaveAttribute('title', 'Phase Pending')
+    const glyph = badge.querySelector('.resource-table-health-glyph')
+    expect(glyph).not.toBeNull()
+    expect(glyph).toHaveAttribute('aria-hidden', 'true')
 
     const healthyRow = screen.getByRole('row', { name: /batch-runner/ })
     expect(healthyRow).toHaveAttribute('data-health', 'healthy')
@@ -397,7 +400,41 @@ describe('ResourceTable', () => {
     const actions = screen.getByRole('button', { name: 'Actions' })
     expect(actions).toBeDisabled()
     expect(actions).toHaveAttribute('aria-disabled', 'true')
+    expect(actions).toHaveAttribute('title', 'Read-only workload view.')
     expect(actions).toHaveAccessibleDescription('Read-only workload view.')
+    const reason = screen.getByText('Read-only workload view.')
+    expect(reason).toBeVisible()
+    expect(reason).toHaveClass('resource-table-actions-note')
+  })
+
+  it('shows a compact disabled actions summary while keeping the full reason accessible', () => {
+    const reason =
+      'Actions are disabled in this read-only workload view. No cluster mutations are available.'
+    render(
+      <ResourceTable
+        kindId="pods-actions-summary"
+        label="Pods"
+        rows={rows}
+        columns={columns}
+        actions={{
+          label: 'Actions',
+          disabledReason: reason,
+          disabledSummary: 'Read-only',
+        }}
+      />,
+    )
+
+    const actions = screen.getByRole('button', { name: 'Actions' })
+    expect(actions).toBeDisabled()
+    expect(actions).toHaveAttribute('aria-disabled', 'true')
+    expect(actions).toHaveAttribute('title', reason)
+    expect(actions).toHaveAccessibleDescription(reason)
+
+    const summary = screen.getByText('Read-only')
+    expect(summary).toBeVisible()
+    expect(summary).toHaveClass('resource-table-actions-summary')
+    expect(summary).toHaveAttribute('title', reason)
+    expect(screen.getByText(reason)).toHaveClass('sr-only')
   })
 
   it('supports accessible sort, column visibility/order, and density preferences', async () => {

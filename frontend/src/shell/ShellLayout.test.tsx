@@ -1141,8 +1141,12 @@ describe('Workload views', () => {
     expect(summaryValue('Needs attention')).toBe('2')
 
     const degradedRow = screen.getByRole('row', { name: /pod-degraded/ })
-    expect(within(degradedRow).getByText('Unhealthy')).toBeInTheDocument()
-    expect(within(degradedRow).getByLabelText('Health: Unhealthy')).toBeInTheDocument()
+    expect(within(degradedRow).getByText('Unhealthy')).toBeVisible()
+    const degradedHealth = within(degradedRow).getByLabelText('Health: Unhealthy')
+    expect(degradedHealth).toHaveAttribute('title', '1 of 2 containers ready')
+    const healthGlyph = degradedHealth.querySelector('.resource-table-health-glyph')
+    expect(healthGlyph).not.toBeNull()
+    expect(healthGlyph).toHaveAttribute('aria-hidden', 'true')
     const doneRow = screen.getByRole('row', { name: /pod-beta-done/ })
     expect(within(doneRow).queryByText('Unhealthy')).not.toBeInTheDocument()
 
@@ -1379,13 +1383,21 @@ describe('Workload views', () => {
     expect(controls.getByRole('status')).toHaveTextContent('1 item')
     const actions = controls.getByRole('button', { name: 'Actions' })
     expect(actions).toBeDisabled()
-    expect(actions).toHaveAccessibleDescription(/Actions are disabled in this read-only workload view/)
-    expect(
-      controls.getByText('Actions are disabled in this read-only workload view. No cluster mutations are available.'),
-    ).toBeInTheDocument()
-    expect(
-      controls.getByRole('group', { name: 'Namespace scope: alpha (read-only)' }),
-    ).toHaveTextContent('Namespace: alpha')
+    expect(actions).toHaveAttribute('aria-disabled', 'true')
+    const fullReason =
+      'Actions are disabled in this read-only workload view. No cluster mutations are available.'
+    expect(actions).toHaveAttribute('title', fullReason)
+    expect(actions).toHaveAccessibleDescription(fullReason)
+    expect(controls.getByText(fullReason)).toHaveClass('sr-only')
+    const actionsSummary = controls.getByText('Read-only', {
+      selector: '.resource-table-actions-summary',
+    })
+    expect(actionsSummary).toBeVisible()
+    expect(actionsSummary).toHaveAttribute('title', fullReason)
+    const scope = controls.getByRole('group', { name: 'Namespace scope: alpha (read-only)' })
+    expect(scope).toHaveTextContent('Namespace: alpha')
+    expect(scope).toHaveClass('is-compact')
+    expect(within(scope).getByText('Read-only')).toBeVisible()
     expect(screen.getAllByRole('combobox', { name: 'Namespace' })).toHaveLength(1)
     expect(screen.queryByRole('combobox', { name: 'Filter by namespace' })).not.toBeInTheDocument()
   })

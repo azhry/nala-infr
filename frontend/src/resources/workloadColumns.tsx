@@ -69,8 +69,8 @@ function statusCell(row: ResourceRow) {
 const NAME: ResourceTableColumn<WorkloadTableRow> = {
   id: 'name',
   label: 'Name',
-  width: 260,
-  minWidth: 160,
+  width: 244,
+  minWidth: 150,
   hideable: false,
   cell: (row) => row.name,
   sortValue: (row) => row.name,
@@ -79,8 +79,8 @@ const NAME: ResourceTableColumn<WorkloadTableRow> = {
 const NAMESPACE: ResourceTableColumn<WorkloadTableRow> = {
   id: 'namespace',
   label: 'Namespace',
-  width: 150,
-  minWidth: 110,
+  width: 112,
+  minWidth: 88,
   cell: (row) => row.namespace ?? '—',
   sortValue: (row) => row.namespace ?? '',
 }
@@ -88,8 +88,8 @@ const NAMESPACE: ResourceTableColumn<WorkloadTableRow> = {
 const STATUS: ResourceTableColumn<WorkloadTableRow> = {
   id: 'status',
   label: 'Status',
-  width: 115,
-  minWidth: 90,
+  width: 90,
+  minWidth: 76,
   cell: (row) => statusCell(row),
   sortValue: (row) => row.status ?? '',
 }
@@ -97,8 +97,8 @@ const STATUS: ResourceTableColumn<WorkloadTableRow> = {
 const AGE: ResourceTableColumn<WorkloadTableRow> = {
   id: 'age',
   label: 'Age',
-  width: 80,
-  minWidth: 64,
+  width: 58,
+  minWidth: 52,
   cell: (row) => row.age ?? '—',
   sortValue: (row) => row.age ?? '',
 }
@@ -107,13 +107,13 @@ function countColumn(
   id: string,
   label: string,
   metricKey: string,
-  width = 90,
+  width = 72,
 ): ResourceTableColumn<WorkloadTableRow> {
   return {
     id,
     label,
     width,
-    minWidth: 68,
+    minWidth: 56,
     cell: (row) => metricCell(row, metricKey),
     sortValue: (row) => metricNumber(row, metricKey),
   }
@@ -123,13 +123,13 @@ const POD_COLUMNS: readonly ResourceTableColumn<WorkloadTableRow>[] = [
   NAME,
   NAMESPACE,
   STATUS,
-  countColumn('ready', 'Ready', 'containers_ready'),
-  countColumn('restarts', 'Restarts', 'restart_count'),
+  countColumn('ready', 'Ready', 'containers_ready', 64),
+  countColumn('restarts', 'Restarts', 'restart_count', 70),
   {
     id: 'node',
     label: 'Node',
-    width: 150,
-    minWidth: 100,
+    width: 100,
+    minWidth: 76,
     cell: (row) => metricCell(row, 'node'),
     sortValue: (row) => row.metrics.node ?? '',
   },
@@ -141,17 +141,17 @@ const DEPLOYMENT_COLUMNS: readonly ResourceTableColumn<WorkloadTableRow>[] = [
   NAMESPACE,
   countColumn('ready', 'Ready', 'ready'),
   countColumn('desired', 'Desired', 'desired'),
-  countColumn('available', 'Available', 'available'),
+  countColumn('available', 'Available', 'available', 78),
   AGE,
 ]
 
 const DAEMON_SET_COLUMNS: readonly ResourceTableColumn<WorkloadTableRow>[] = [
   NAME,
   NAMESPACE,
-  countColumn('ready', 'Ready', 'ready'),
-  countColumn('desired', 'Desired', 'desired'),
-  countColumn('available', 'Available', 'available'),
-  countColumn('updated', 'Updated', 'updated'),
+  countColumn('ready', 'Ready', 'ready', 68),
+  countColumn('desired', 'Desired', 'desired', 68),
+  countColumn('available', 'Available', 'available', 74),
+  countColumn('updated', 'Updated', 'updated', 68),
   AGE,
 ]
 
@@ -161,8 +161,8 @@ const JOB_COLUMNS: readonly ResourceTableColumn<WorkloadTableRow>[] = [
   {
     id: 'completions',
     label: 'Completions',
-    width: 110,
-    minWidth: 80,
+    width: 96,
+    minWidth: 76,
     cell: (row) => row.metrics.completions ?? row.metrics.succeeded ?? '—',
     sortValue: (row) =>
       metricNumber(row, 'completions') ?? metricNumber(row, 'succeeded') ?? null,
@@ -177,24 +177,24 @@ const CRON_JOB_COLUMNS: readonly ResourceTableColumn<WorkloadTableRow>[] = [
   {
     id: 'schedule',
     label: 'Schedule',
-    width: 150,
-    minWidth: 100,
+    width: 96,
+    minWidth: 80,
     cell: (row) => metricCell(row, 'schedule'),
     sortValue: (row) => row.metrics.schedule ?? '',
   },
   {
     id: 'suspend',
     label: 'Suspend',
-    width: 90,
-    minWidth: 70,
+    width: 64,
+    minWidth: 56,
     cell: (row) => suspendLabel(row.metrics.suspend),
     sortValue: (row) => suspendLabel(row.metrics.suspend),
   },
   {
     id: 'last_schedule',
     label: 'Last schedule',
-    width: 170,
-    minWidth: 110,
+    width: 112,
+    minWidth: 90,
     cell: (row) => row.metrics.last_schedule ?? '',
     sortValue: (row) => row.metrics.last_schedule ?? '',
   },

@@ -112,6 +112,7 @@ export function WorkloadPanel({
         actions={{
           label: 'Actions',
           disabledReason: READ_ONLY_ACTION_REASON,
+          disabledSummary: 'Read-only',
         }}
         onRowActivate={(row) => {
           setDetail({ uid: row.uid, name: row.name })

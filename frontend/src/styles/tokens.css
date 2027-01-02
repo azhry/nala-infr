@@ -30,13 +30,13 @@
 
   /* Blue accent */
   --color-accent: #2d82ce;
-  --color-accent-strong: #4b9bff;
+  --color-accent-strong: #4f9bd9;
   --color-accent-soft: rgba(45, 130, 206, 0.16);
-  --color-accent-border: rgba(75, 155, 255, 0.45);
+  --color-accent-border: rgba(79, 155, 217, 0.45);
   --color-primary: #2d82ce;
   --color-primary-hover: #3d8fd0;
   --color-on-primary: #ffffff;
-  --color-link: #4b9bff;
+  --color-link: #4f9bd9;
 
   /* Semantic status */
   --color-positive: #57ab5a;
@@ -79,10 +79,10 @@
   /* Layout */
   --rail-width: 48px;
   --sidebar-width: 210px;
-  --topbar-min-height: 35px;
-  --tabstrip-height: 36px;
-  --toolbar-height: 40px;
-  --statusbar-height: 22px;
+  --topbar-min-height: 48px;
+  --tabstrip-height: 42px;
+  --toolbar-height: 44px;
+  --statusbar-height: 25px;
 
   /* Elevation */
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.36);

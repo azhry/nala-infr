@@ -45,7 +45,7 @@ export type ResourceTableProps<Row extends ResourceTableRow> = {
 
 const OVERSCAN_ROWS = 8
 const VIEWPORT_HEIGHT = 360
-const VIRTUAL_WINDOW_HEIGHT = 1400
+const VIRTUAL_WINDOW_HEIGHT = 1800
 
 function clampWidth(width: number, minimum = 80): number {
   return Math.max(minimum, Math.min(800, width))
@@ -76,7 +76,28 @@ function HealthBadge({ health }: { health: ResourceRowHealth }) {
       title={health.detail}
       data-health={health.tone}
     >
-      <span className="resource-table-health-dot" aria-hidden="true" />
+      <svg
+        className="resource-table-health-glyph"
+        viewBox="0 0 16 16"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <path
+          d="M8 1.8 14.2 13H1.8L8 1.8Z"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M8 5.6v3.6"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+        />
+        <circle cx="8" cy="11.1" r="0.8" fill="currentColor" />
+      </svg>
       {health.label}
     </span>
   )
@@ -214,7 +235,7 @@ export function ResourceTable<Row extends ResourceTableRow>({
   )
 
   const density: ResourceTableDensity = preferences.density
-  const rowHeight = density === 'compact' ? 27 : 35
+  const rowHeight = density === 'compact' ? 30 : 40
   const windowSize = Math.ceil(VIRTUAL_WINDOW_HEIGHT / rowHeight) + OVERSCAN_ROWS * 2
   const maxStartIndex = Math.max(0, visibleRows.length - windowSize)
   const startIndex = Math.min(
@@ -341,7 +362,7 @@ export function ResourceTable<Row extends ResourceTableRow>({
         {hasNamespaceControl ? namespaceControl : null}
         {scopedNamespace === null ? (
           hasNamespaceControl ? null : (
-            <label className="resource-table-filter">
+            <label className="resource-table-filter resource-table-namespace-filter">
               <span className="sr-only">Namespace filter</span>
               <select
                 aria-label="Filter by namespace"
@@ -359,13 +380,29 @@ export function ResourceTable<Row extends ResourceTableRow>({
           )
         ) : (
           <div
-            className="resource-table-scope"
+            className={'resource-table-scope' + (hasNamespaceControl ? ' is-compact' : '')}
             role="group"
             aria-label={'Namespace scope: ' + scopedNamespace + ' (read-only)'}
           >
-            <span className="resource-table-scope-label">Namespace:</span>{' '}
-            <span className="resource-table-scope-value">{scopedNamespace}</span>{' '}
-            <span className="resource-table-scope-hint">Read-only scope</span>
+            {hasNamespaceControl ? (
+              <>
+                <span className="sr-only">Namespace:</span>{' '}
+                <span className="sr-only">{scopedNamespace}</span>{' '}
+                <span
+                  className="resource-table-scope-compact"
+                  title={'Namespace scope: ' + scopedNamespace + ' (read-only)'}
+                >
+                  Read-only
+                </span>
+                <span className="sr-only">Read-only scope</span>
+              </>
+            ) : (
+              <>
+                <span className="resource-table-scope-label">Namespace:</span>{' '}
+                <span className="resource-table-scope-value">{scopedNamespace}</span>{' '}
+                <span className="resource-table-scope-hint">Read-only scope</span>
+              </>
+            )}
           </div>
         )}
         <label className="resource-table-search">
@@ -389,7 +426,7 @@ export function ResourceTable<Row extends ResourceTableRow>({
             placeholder={resolvedPlaceholder}
           />
         </label>
-        <label className="resource-table-filter">
+        <label className="resource-table-filter resource-table-status-filter">
           <span className="sr-only">Status filter</span>
           <select
             aria-label="Filter by status"
@@ -505,11 +542,16 @@ export function ResourceTable<Row extends ResourceTableRow>({
             </button>
             <span
               id={actionsNoteId}
-              className="resource-table-actions-note"
+              className={actions.disabledSummary ? 'sr-only' : 'resource-table-actions-note'}
               title={actions.disabledReason}
             >
               {actions.disabledReason}
             </span>
+            {actions.disabledSummary ? (
+              <span className="resource-table-actions-summary" title={actions.disabledReason}>
+                {actions.disabledSummary}
+              </span>
+            ) : null}
           </div>
         ) : null}
       </div>

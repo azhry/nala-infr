@@ -29,6 +29,7 @@ export type ResourceActionHandler = (intent: ResourceActionIntent) => void | Pro
 export type ResourceTableActionsConfig = {
   label?: string
   disabledReason: string
+  disabledSummary?: string
   onIntent?: ResourceActionHandler
 }
 
