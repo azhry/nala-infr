@@ -139,6 +139,32 @@ describe('First-run and disconnected states', () => {
     expect(disconnectCalls).toBe(0)
   })
 
+  it('opens and closes the synthetic benchmark from a development-only disconnected path', async () => {
+    const user = userEvent.setup()
+    render(<App ipc={fakeIpc()} />)
+
+    const openBenchmark = await screen.findByRole('button', {
+      name: 'Open synthetic 10,000-row benchmark',
+    })
+    await user.click(openBenchmark)
+    const benchmark = await screen.findByRole('region', {
+      name: 'Synthetic resource table performance story',
+    })
+    expect(within(benchmark).getByRole('heading', { name: '10,000 generated rows' })).toBeInTheDocument()
+    expect(
+      within(benchmark).getByText(/not cluster data/i),
+    ).toBeInTheDocument()
+    expect(
+      within(benchmark).getByRole('table', { name: 'Synthetic services resources' }),
+    ).toHaveAttribute('aria-rowcount', '10001')
+    expect(benchmark.querySelectorAll('[data-resource-row="true"]').length).toBeLessThan(100)
+
+    await user.click(within(benchmark).getByRole('button', { name: 'Return to the connection screen' }))
+    expect(
+      await screen.findByRole('heading', { name: 'Connect to a cluster' }),
+    ).toBeInTheDocument()
+  })
+
   it('shows connecting progress with a working Cancel action', async () => {
     const user = userEvent.setup()
     const gate = deferred<ConnectionStatus>()
@@ -255,11 +281,14 @@ describe('Connected workbench', () => {
 
     const panel = screen.getByRole('tabpanel', { name: 'Services' })
     expect(
-      within(panel).getByText(/resource lists are not part of this shell milestone/i),
+      within(panel).getByText(/resource data is unavailable for this kind/i),
     ).toBeInTheDocument()
-    expect(within(panel).queryByRole('table')).not.toBeInTheDocument()
-    expect(within(panel).queryAllByRole('row')).toHaveLength(0)
-    expect(within(panel).queryAllByRole('button')).toHaveLength(0)
+    expect(within(panel).getByRole('table', { name: 'Services resources' })).toBeInTheDocument()
+    expect(within(panel).getByText('No resource data is available for this kind yet.')).toBeInTheDocument()
+    expect(panel.querySelectorAll('[data-resource-row="true"]')).toHaveLength(0)
+    expect(
+      within(panel).getByRole('button', { name: 'Open synthetic 10,000-row benchmark' }),
+    ).toBeInTheDocument()
 
     for (const group of ['Workloads', 'Network', 'Config', 'Storage', 'Cluster']) {
       expect(screen.getByRole('heading', { name: group })).toBeInTheDocument()
