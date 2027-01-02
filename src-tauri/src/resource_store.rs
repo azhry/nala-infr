@@ -7,6 +7,7 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 use tokio::sync::{broadcast, RwLock};
 
+use crate::errors::AppError;
 use crate::types::{
     ResourceDeltaBatch, ResourceDeltaChange, ResourceDeltaOperation, ResourceKind, ResourceRow,
     ResourceSnapshot, ResourceSyncState,
@@ -237,7 +238,18 @@ struct CachedObject {
 #[derive(Debug, Default)]
 struct KindCache {
     sync_state: ResourceSyncState,
+    error: Option<AppError>,
     objects: HashMap<String, CachedObject>,
+}
+
+#[derive(Debug)]
+struct PendingStateNotice {
+    generation: u64,
+    cache_epoch: u64,
+    revision: u64,
+    kind: ResourceKind,
+    sync_state: ResourceSyncState,
+    error: Option<AppError>,
 }
 
 struct StoreState {
@@ -246,6 +258,7 @@ struct StoreState {
     context: Option<String>,
     sequence: u64,
     kinds: HashMap<ResourceKind, KindCache>,
+    pending_notices: Vec<PendingStateNotice>,
 }
 
 impl StoreState {
@@ -279,6 +292,7 @@ impl ResourceStore {
                 context: None,
                 sequence: 0,
                 kinds: StoreState::empty_kinds(),
+                pending_notices: Vec::new(),
             }),
             subscribers,
         }
@@ -291,6 +305,7 @@ impl ResourceStore {
         state.context = Some(context);
         state.sequence = 0;
         state.kinds = StoreState::empty_kinds();
+        state.pending_notices.clear();
     }
 
     pub(crate) async fn clear_generation(&self, generation: u64) {
@@ -300,6 +315,7 @@ impl ResourceStore {
         state.context = None;
         state.sequence = 0;
         state.kinds = StoreState::empty_kinds();
+        state.pending_notices.clear();
     }
 
     pub(crate) async fn begin_cache_epoch(&self, generation: u64, cache_epoch: u64) -> bool {
@@ -308,10 +324,28 @@ impl ResourceStore {
             return false;
         }
         state.cache_epoch = cache_epoch;
-        for cache in state.kinds.values_mut() {
-            if cache.sync_state == ResourceSyncState::Synced {
+        state.pending_notices.clear();
+        let transitions: Vec<ResourceKind> = state
+            .kinds
+            .iter()
+            .filter(|(_, cache)| cache.sync_state == ResourceSyncState::Synced)
+            .map(|(kind, _)| *kind)
+            .collect();
+        for kind in transitions {
+            state.sequence = state.sequence.wrapping_add(1);
+            let revision = state.sequence;
+            if let Some(cache) = state.kinds.get_mut(&kind) {
                 cache.sync_state = ResourceSyncState::Syncing;
+                cache.error = None;
             }
+            state.pending_notices.push(PendingStateNotice {
+                generation,
+                cache_epoch,
+                revision,
+                kind,
+                sync_state: ResourceSyncState::Syncing,
+                error: None,
+            });
         }
         true
     }
@@ -327,7 +361,69 @@ impl ResourceStore {
         if state.generation != generation || state.cache_epoch != cache_epoch {
             return false;
         }
-        state.kinds.entry(kind).or_default().sync_state = sync_state;
+        if sync_state == ResourceSyncState::Error {
+            return false;
+        }
+        let (previous_state, previous_error) = state
+            .kinds
+            .get(&kind)
+            .map(|cache| (cache.sync_state, cache.error.is_some()))
+            .unwrap_or_default();
+        if sync_state == ResourceSyncState::Syncing && previous_state == ResourceSyncState::Error {
+            return true;
+        }
+        if previous_state == sync_state && !previous_error {
+            return true;
+        }
+        state.sequence = state.sequence.wrapping_add(1);
+        let revision = state.sequence;
+        let cache = state.kinds.entry(kind).or_default();
+        cache.sync_state = sync_state;
+        cache.error = None;
+        state.pending_notices.push(PendingStateNotice {
+            generation,
+            cache_epoch,
+            revision,
+            kind,
+            sync_state,
+            error: None,
+        });
+        true
+    }
+
+    pub(crate) async fn set_sync_error(
+        &self,
+        generation: u64,
+        cache_epoch: u64,
+        kind: ResourceKind,
+        error: AppError,
+    ) -> bool {
+        let mut state = self.state.write().await;
+        if state.generation != generation || state.cache_epoch != cache_epoch {
+            return false;
+        }
+        let previous = state
+            .kinds
+            .get(&kind)
+            .map(|cache| (cache.sync_state, cache.error.clone()));
+        if let Some((ResourceSyncState::Error, Some(previous_error))) = previous {
+            if previous_error == error {
+                return true;
+            }
+        }
+        state.sequence = state.sequence.wrapping_add(1);
+        let revision = state.sequence;
+        let cache = state.kinds.entry(kind).or_default();
+        cache.sync_state = ResourceSyncState::Error;
+        cache.error = Some(error.clone());
+        state.pending_notices.push(PendingStateNotice {
+            generation,
+            cache_epoch,
+            revision,
+            kind,
+            sync_state: ResourceSyncState::Error,
+            error: Some(error),
+        });
         true
     }
 
@@ -387,8 +483,22 @@ impl ResourceStore {
             });
         }
 
+        let transitioned = cache.sync_state != ResourceSyncState::Synced || cache.error.is_some();
         cache.sync_state = ResourceSyncState::Synced;
+        cache.error = None;
         state.kinds.insert(kind, cache);
+        if deltas.is_empty() && transitioned {
+            state.sequence = state.sequence.wrapping_add(1);
+            let revision = state.sequence;
+            state.pending_notices.push(PendingStateNotice {
+                generation,
+                cache_epoch,
+                revision,
+                kind,
+                sync_state: ResourceSyncState::Synced,
+                error: None,
+            });
+        }
         deltas
     }
 
@@ -481,6 +591,7 @@ impl ResourceStore {
             kind,
             namespace,
             sync_state: cache.sync_state,
+            error: cache.error.clone(),
             sequence: state.sequence,
             rows,
         })
@@ -503,15 +614,17 @@ impl ResourceStore {
         &self,
         deltas: Vec<PendingDelta>,
     ) -> Vec<ResourceDeltaBatch> {
-        if deltas.is_empty() {
-            return Vec::new();
-        }
-        let state = self.state.write().await;
+        let mut state = self.state.write().await;
         let Some(context) = state.context.clone() else {
             return Vec::new();
         };
         let generation = state.generation;
         let cache_epoch = state.cache_epoch;
+        let notices: Vec<PendingStateNotice> = state
+            .pending_notices
+            .drain(..)
+            .filter(|notice| notice.generation == generation && notice.cache_epoch == cache_epoch)
+            .collect();
         let mut grouped: BTreeMap<(ResourceKind, Option<String>), Vec<PendingDelta>> =
             BTreeMap::new();
         for delta in deltas {
@@ -523,7 +636,7 @@ impl ResourceStore {
             }
         }
 
-        let batches: Vec<ResourceDeltaBatch> = grouped
+        let mut batches: Vec<ResourceDeltaBatch> = grouped
             .into_iter()
             .map(|((kind, namespace), mut changes)| {
                 changes.sort_by(|left, right| {
@@ -537,12 +650,19 @@ impl ResourceStore {
                     .map(|change| change.revision)
                     .max()
                     .unwrap_or(state.sequence);
+                let (sync_state, error) = state
+                    .kinds
+                    .get(&kind)
+                    .map(|cache| (cache.sync_state, cache.error.clone()))
+                    .unwrap_or_default();
                 ResourceDeltaBatch {
                     context: context.clone(),
                     generation,
                     sequence,
                     kind,
                     namespace,
+                    sync_state,
+                    error,
                     changes: changes
                         .into_iter()
                         .map(|change| ResourceDeltaChange {
@@ -553,6 +673,17 @@ impl ResourceStore {
                 }
             })
             .collect();
+        batches.extend(notices.into_iter().map(|notice| ResourceDeltaBatch {
+            context: context.clone(),
+            generation: notice.generation,
+            sequence: notice.revision,
+            kind: notice.kind,
+            namespace: None,
+            sync_state: notice.sync_state,
+            error: notice.error,
+            changes: Vec::new(),
+        }));
+        batches.sort_by_key(|batch| batch.sequence);
         drop(state);
 
         for batch in &batches {
@@ -661,16 +792,24 @@ pub fn project_resource_row(kind: ResourceKind, raw: &Value) -> Option<ResourceR
             put_opt(&mut metrics, "pod_ip", text(raw, &["status", "podIP"]));
             text(raw, &["status", "phase"])
         }
-        ResourceKind::Deployments
-        | ResourceKind::StatefulSets
-        | ResourceKind::DaemonSets
-        | ResourceKind::ReplicaSets => {
+        ResourceKind::Deployments | ResourceKind::StatefulSets | ResourceKind::ReplicaSets => {
             let desired = value_at(raw, &["spec", "replicas"])
                 .and_then(Value::as_u64)
                 .unwrap_or(1);
             let ready = number(raw, &["status", "readyReplicas"]);
             let available = number(raw, &["status", "availableReplicas"]);
             let updated = number(raw, &["status", "updatedReplicas"]);
+            put(&mut metrics, "desired", desired.to_string());
+            put(&mut metrics, "ready", ready.to_string());
+            put(&mut metrics, "available", available.to_string());
+            put(&mut metrics, "updated", updated.to_string());
+            Some(format!("{ready}/{desired} ready"))
+        }
+        ResourceKind::DaemonSets => {
+            let desired = number(raw, &["status", "desiredNumberScheduled"]);
+            let ready = number(raw, &["status", "numberReady"]);
+            let available = number(raw, &["status", "numberAvailable"]);
+            let updated = number(raw, &["status", "updatedNumberScheduled"]);
             put(&mut metrics, "desired", desired.to_string());
             put(&mut metrics, "ready", ready.to_string());
             put(&mut metrics, "available", available.to_string());
@@ -703,6 +842,11 @@ pub fn project_resource_row(kind: ResourceKind, raw: &Value) -> Option<ResourceR
             let active = array_len(raw, &["status", "active"]);
             put_opt(&mut metrics, "schedule", text(raw, &["spec", "schedule"]));
             put_opt(&mut metrics, "suspend", text(raw, &["spec", "suspend"]));
+            put_opt(
+                &mut metrics,
+                "last_schedule",
+                text(raw, &["status", "lastScheduleTime"]),
+            );
             put(&mut metrics, "active", active.to_string());
             if bool_value(raw, &["spec", "suspend"]) == Some(true) {
                 Some("Suspended".to_string())

@@ -139,6 +139,8 @@ pub struct FakeApiState {
     pub namespaces_hits: usize,
     pub namespace_get_hits: usize,
     pub resource_lists: HashMap<String, Vec<Value>>,
+    pub resource_list_failures: HashMap<String, Vec<u16>>,
+    pub resource_list_delay_ms: HashMap<String, u64>,
     pub resource_watch_failures: HashMap<String, u32>,
     pub resource_watch_events: HashMap<String, Vec<Value>>,
     pub resource_list_hits: HashMap<String, usize>,
@@ -165,6 +167,8 @@ impl Default for FakeApiState {
             namespaces_hits: 0,
             namespace_get_hits: 0,
             resource_lists: HashMap::new(),
+            resource_list_failures: HashMap::new(),
+            resource_list_delay_ms: HashMap::new(),
             resource_watch_failures: HashMap::new(),
             resource_watch_events: HashMap::new(),
             resource_list_hits: HashMap::new(),
@@ -320,8 +324,29 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<FakeApiState>
                 .resource_list_hits
                 .entry(path.to_string())
                 .or_default() += 1;
-            let items = state.resource_lists.get(path).cloned().unwrap_or_default();
-            (200, resource_list_body(path, &items), 0, false)
+            let forced_status = state
+                .resource_list_failures
+                .get_mut(path)
+                .and_then(|statuses| {
+                    if statuses.is_empty() {
+                        None
+                    } else {
+                        Some(statuses.remove(0))
+                    }
+                })
+                .filter(|status| *status != 0);
+            let delay = state.resource_list_delay_ms.get(path).copied().unwrap_or(0);
+            if let Some(status) = forced_status {
+                (
+                    status,
+                    error_body(status, &state.error_marker),
+                    delay,
+                    false,
+                )
+            } else {
+                let items = state.resource_lists.get(path).cloned().unwrap_or_default();
+                (200, resource_list_body(path, &items), delay, false)
+            }
         } else {
             (404, error_body(404, &state.error_marker), 0, false)
         }

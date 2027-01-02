@@ -1,4 +1,5 @@
 use super::*;
+use crate::errors::ErrorCode;
 use crate::types::ResourceDeltaOperation;
 use sysinfo::{Pid, ProcessesToUpdate, System};
 
@@ -337,4 +338,209 @@ async fn ten_thousand_cached_objects_report_cache_process_working_set_bytes() {
     println!(
             "cached_objects=10000 cache_working_set_bytes={working_set_bytes} measurement=cache_process_not_full_app_process_tree"
         );
+}
+
+#[tokio::test]
+async fn empty_and_relist_transitions_emit_sequenced_state_only_batches() {
+    let store = started_store().await;
+    let mut receiver = store.subscribers.subscribe();
+
+    let changes = store
+        .reconcile_list(GENERATION, 1, ResourceKind::Pods, Vec::new())
+        .await;
+    assert!(changes.is_empty());
+    let batches = store.publish_batches(changes).await;
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].sequence, 1);
+    assert_eq!(batches[0].sync_state, ResourceSyncState::Synced);
+    assert!(batches[0].error.is_none());
+    assert!(batches[0].namespace.is_none());
+    assert!(batches[0].changes.is_empty());
+    assert_eq!(receiver.recv().await.unwrap(), batches[0]);
+
+    assert!(
+        store
+            .set_sync_state(
+                GENERATION,
+                1,
+                ResourceKind::Pods,
+                ResourceSyncState::Syncing,
+            )
+            .await
+    );
+    let batches = store.publish_batches(Vec::new()).await;
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].sequence, 2);
+    assert_eq!(batches[0].sync_state, ResourceSyncState::Syncing);
+    assert!(batches[0].namespace.is_none());
+    assert!(batches[0].changes.is_empty());
+    let snapshot = store
+        .snapshot(GENERATION, ResourceKind::Pods, None)
+        .await
+        .unwrap();
+    assert_eq!(snapshot.sync_state, ResourceSyncState::Syncing);
+    assert!(snapshot.error.is_none());
+    assert_eq!(snapshot.sequence, 2);
+}
+
+#[tokio::test]
+async fn sync_error_preserves_rows_and_clears_only_after_successful_reconcile() {
+    let store = started_store().await;
+    store
+        .reconcile_list(
+            GENERATION,
+            1,
+            ResourceKind::Pods,
+            vec![pod("alpha", "team-a", "uid-alpha", "Running")],
+        )
+        .await;
+    assert!(store.publish_batches(Vec::new()).await.is_empty());
+
+    let error: AppError = ErrorCode::RbacForbidden.into();
+    assert!(
+        store
+            .set_sync_error(GENERATION, 1, ResourceKind::Pods, error.clone())
+            .await
+    );
+    let batches = store.publish_batches(Vec::new()).await;
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].sync_state, ResourceSyncState::Error);
+    assert_eq!(batches[0].error.as_ref(), Some(&error));
+    assert!(batches[0].changes.is_empty());
+    assert!(batches[0].namespace.is_none());
+    let snapshot = store
+        .snapshot(GENERATION, ResourceKind::Pods, None)
+        .await
+        .unwrap();
+    assert_eq!(snapshot.sync_state, ResourceSyncState::Error);
+    assert_eq!(snapshot.error.as_ref(), Some(&error));
+    assert_eq!(snapshot.rows.len(), 1);
+    assert!(serde_json::to_string(&snapshot)
+        .unwrap()
+        .contains("rbac_forbidden"));
+
+    assert!(
+        store
+            .set_sync_state(
+                GENERATION,
+                1,
+                ResourceKind::Pods,
+                ResourceSyncState::Syncing,
+            )
+            .await
+    );
+    assert!(store.publish_batches(Vec::new()).await.is_empty());
+    let snapshot = store
+        .snapshot(GENERATION, ResourceKind::Pods, None)
+        .await
+        .unwrap();
+    assert_eq!(snapshot.sync_state, ResourceSyncState::Error);
+    assert_eq!(snapshot.error.as_ref(), Some(&error));
+    assert_eq!(snapshot.rows.len(), 1);
+
+    let changes = store
+        .reconcile_list(
+            GENERATION,
+            1,
+            ResourceKind::Pods,
+            vec![pod("alpha", "team-a", "uid-alpha", "Running")],
+        )
+        .await;
+    assert!(changes.is_empty());
+    let batches = store.publish_batches(changes).await;
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].sync_state, ResourceSyncState::Synced);
+    assert!(batches[0].error.is_none());
+    let snapshot = store
+        .snapshot(GENERATION, ResourceKind::Pods, None)
+        .await
+        .unwrap();
+    assert_eq!(snapshot.sync_state, ResourceSyncState::Synced);
+    assert!(snapshot.error.is_none());
+    assert_eq!(snapshot.rows.len(), 1);
+}
+
+#[test]
+fn daemonset_and_cronjob_projections_use_their_native_status_fields() {
+    let daemonset = serde_json::json!({
+        "apiVersion": "apps/v1",
+        "kind": "DaemonSet",
+        "metadata": {"name": "agent", "namespace": "team-a", "uid": "ds-1", "creationTimestamp": "2025-01-01T00:00:00Z"},
+        "spec": {"replicas": 99},
+        "status": {
+            "desiredNumberScheduled": 3,
+            "numberReady": 2,
+            "numberAvailable": 2,
+            "updatedNumberScheduled": 3,
+            "readyReplicas": 1,
+            "availableReplicas": 1,
+            "updatedReplicas": 1
+        }
+    });
+    let row = project_resource_row(ResourceKind::DaemonSets, &daemonset).unwrap();
+    assert_eq!(row.status.as_deref(), Some("2/3 ready"));
+    assert_eq!(row.metrics.get("desired").map(String::as_str), Some("3"));
+    assert_eq!(row.metrics.get("ready").map(String::as_str), Some("2"));
+    assert_eq!(row.metrics.get("available").map(String::as_str), Some("2"));
+    assert_eq!(row.metrics.get("updated").map(String::as_str), Some("3"));
+
+    let cronjob = serde_json::json!({
+        "apiVersion": "batch/v1",
+        "kind": "CronJob",
+        "metadata": {"name": "tick", "namespace": "team-a", "uid": "cj-1", "creationTimestamp": "2025-01-01T00:00:00Z"},
+        "spec": {"schedule": "*/1 * * * *", "suspend": false},
+        "status": {
+            "lastScheduleTime": "2026-12-31T23:59:00Z",
+            "active": [{"name": "tick-1"}]
+        }
+    });
+    let row = project_resource_row(ResourceKind::CronJobs, &cronjob).unwrap();
+    assert_eq!(
+        row.metrics.get("last_schedule").map(String::as_str),
+        Some("2026-12-31T23:59:00Z")
+    );
+    assert_eq!(
+        row.metrics.get("schedule").map(String::as_str),
+        Some("*/1 * * * *")
+    );
+
+    let mut unscheduled = cronjob.clone();
+    unscheduled["status"]
+        .as_object_mut()
+        .unwrap()
+        .remove("lastScheduleTime");
+    let row = project_resource_row(ResourceKind::CronJobs, &unscheduled).unwrap();
+    assert!(!row.metrics.contains_key("last_schedule"));
+
+    let deployment = serde_json::json!({
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "metadata": {"name": "web", "namespace": "team-a", "uid": "dep-1", "creationTimestamp": "2025-01-01T00:00:00Z"},
+        "spec": {"replicas": 2},
+        "status": {"readyReplicas": 1, "availableReplicas": 1, "updatedReplicas": 1}
+    });
+    let row = project_resource_row(ResourceKind::Deployments, &deployment).unwrap();
+    assert_eq!(row.status.as_deref(), Some("1/2 ready"));
+    assert_eq!(row.metrics.get("desired").map(String::as_str), Some("2"));
+
+    let pod_row = project_resource_row(
+        ResourceKind::Pods,
+        &serde_json::json!({
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "team-a", "uid": "pod-1"},
+            "spec": {"containers": [{"name": "main"}]},
+            "status": {"phase": "Running", "containerStatuses": [{"ready": true, "restartCount": 2}]}
+        }),
+    )
+    .unwrap();
+    assert_eq!(pod_row.status.as_deref(), Some("Running"));
+    assert_eq!(
+        pod_row.metrics.get("containers_ready").map(String::as_str),
+        Some("1/1")
+    );
+    assert_eq!(
+        pod_row.metrics.get("restart_count").map(String::as_str),
+        Some("2")
+    );
 }
