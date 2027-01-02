@@ -339,6 +339,53 @@ describe('Connected workbench', () => {
     expect(switchNamespace.mock.calls.length).toBe(callsBeforeAll)
   })
 
+  it('scrolls the active tab into view when switching tabs', async () => {
+    const user = userEvent.setup()
+    const originalScrollIntoView = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'scrollIntoView',
+    )
+    const scrollIntoView = vi.fn()
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      writable: true,
+      value: scrollIntoView,
+    })
+    try {
+      const ipc = connectedIpc({
+        getShellState: () =>
+          Promise.resolve(
+            savedState({
+              last_context: 'minikube',
+              open_tabs: [
+                { id: 'kind:pods', kind: 'pods' },
+                { id: 'kind:services', kind: 'services' },
+                { id: 'kind:deployments', kind: 'deployments' },
+              ],
+              active_tab_id: 'kind:pods',
+            }),
+          ),
+      })
+      render(<App ipc={ipc} />)
+
+      const servicesTab = await screen.findByRole('tab', { name: 'Services' })
+      scrollIntoView.mockClear()
+
+      await user.click(servicesTab)
+      await waitFor(() => {
+        expect(servicesTab).toHaveAttribute('aria-selected', 'true')
+      })
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' })
+      expect(scrollIntoView.mock.contexts.at(-1)).toBe(servicesTab.closest('.tab-item'))
+    } finally {
+      if (originalScrollIntoView) {
+        Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScrollIntoView)
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+      }
+    }
+  })
+
   it('recovers from a failed namespace switch with an actionable notice', async () => {
     const user = userEvent.setup()
     let switchCalls = 0

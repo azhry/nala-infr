@@ -652,6 +652,15 @@ type TabStripProps = {
 
 function TabStrip({ controller, snapshot }: TabStripProps) {
   const { open_tabs: tabs, active_tab_id: activeTabId } = snapshot.shell
+  const activeTabRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const element = activeTabRef.current
+    if (element && typeof element.scrollIntoView === 'function') {
+      element.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+  }, [activeTabId])
+
   if (tabs.length === 0) {
     return null
   }
@@ -697,7 +706,11 @@ function TabStrip({ controller, snapshot }: TabStripProps) {
         const tabDom = tabDomId(tab.id)
         const panelDom = `shell-tabpanel-${tab.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`
         return (
-          <div key={tab.id} className={`tab-item${active ? ' is-active' : ''}`}>
+          <div
+            key={tab.id}
+            ref={active ? activeTabRef : undefined}
+            className={`tab-item${active ? ' is-active' : ''}`}
+          >
             <button
               type="button"
               role="tab"
