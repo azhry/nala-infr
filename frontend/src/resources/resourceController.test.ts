@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { EVENT_NAMES, safeAppError } from '../shell/ipc'
 import {
   connectedStatus,
@@ -36,6 +36,30 @@ function rowsOf(controller: ResourceController, kind: WorkloadKindId) {
 }
 
 describe('ResourceController', () => {
+  beforeEach(() => {
+    sessionStorage.clear()
+  })
+
+  async function seedPodsCache(
+    row = resourceRow('pods', {
+      uid: 'uid-cached',
+      name: 'cached-pod',
+      namespace: 'default',
+      status: 'Running',
+      age: '5m',
+      metrics: { ready: '1/1', restarts: '0' },
+    }),
+  ) {
+    const { controller } = startController(
+      fakeIpc({
+        getResourceSnapshot: (kind) =>
+          Promise.resolve(kind === 'pods' ? resourceSnapshot('pods', [row]) : resourceSnapshot(kind)),
+      }),
+    )
+    await vi.waitFor(() => expect(rowsOf(controller, 'pods')).toHaveLength(1))
+    return controller
+  }
+
   it('subscribes to deltas before requesting all canonical snapshots', async () => {
     const unlistenGate = deferred<() => void>()
     const listen = vi.fn((event: string) => {
@@ -351,7 +375,8 @@ describe('ResourceController', () => {
     expect(jobs.error).toBeNull()
     expect(jobs.loading).toBe(false)
 
-    // New controller where initial pods snapshot errors with zero rows.
+    // New controller in a fresh session where initial pods snapshot errors with zero rows.
+    sessionStorage.clear()
     const errorController = new ResourceController(
       fakeIpc({
         getResourceSnapshot: () => Promise.reject(safeAppError('rbac_forbidden')),
@@ -481,6 +506,168 @@ describe('ResourceController', () => {
     expect(ipc.listeners.get(EVENT_NAMES.resourceCacheDelta)?.size).toBe(0)
     expect(controller.getSnapshot().context).toBeNull()
     expect(rowsOf(controller, 'pods')).toHaveLength(0)
+  })
+
+  it('restores safe cached rows for the same connected context without loading and revalidates', async () => {
+    const rowWithExtras = {
+      ...resourceRow('pods', {
+        uid: 'uid-cached',
+        name: 'cached-pod',
+        namespace: 'default',
+        status: 'Running',
+        age: '5m',
+        metrics: { ready: '1/1', restarts: '0' },
+      }),
+      labels: { secret: 'not-allowed' },
+      raw: { data: { password: 'not-for-storage' } },
+    }
+    const first = await seedPodsCache(rowWithExtras as ReturnType<typeof resourceRow>)
+    const storedKey = sessionStorage.key(0)
+    expect(storedKey).not.toBeNull()
+    const stored = sessionStorage.getItem(storedKey as string) ?? ''
+    expect(stored).not.toContain('secret')
+    expect(stored).not.toContain('not-for-storage')
+    expect(stored).toContain('uid-cached')
+    first.dispose()
+    expect(sessionStorage.getItem(storedKey as string)).not.toBeNull()
+
+    const freshSnapshot = deferred<ReturnType<typeof resourceSnapshot>>()
+    const getResourceSnapshot = vi.fn((kind: WorkloadKindId) =>
+      kind === 'pods'
+        ? freshSnapshot.promise
+        : Promise.resolve(resourceSnapshot(kind)),
+    )
+    const reloaded = new ResourceController(fakeIpc({ getResourceSnapshot }))
+    reloaded.start()
+    reloaded.setConnection(connected())
+
+    const restored = reloaded.getSnapshot().kinds.pods
+    expect(restored.rows.map((row) => row.uid)).toEqual(['uid-cached'])
+    expect(restored.hydrated).toBe(true)
+    expect(restored.loading).toBe(false)
+    expect(restored.syncState).toBe('synced')
+    expect('labels' in (restored.rows[0] as object)).toBe(false)
+    expect('raw' in (restored.rows[0] as object)).toBe(false)
+
+    freshSnapshot.resolve(
+      resourceSnapshot(
+        'pods',
+        [
+          resourceRow('pods', {
+            uid: 'uid-fresh',
+            name: 'fresh-pod',
+            namespace: 'default',
+            status: 'Running',
+          }),
+        ],
+        { generation: 1 },
+      ),
+    )
+    await vi.waitFor(() => {
+      const view = reloaded.getSnapshot().kinds.pods
+      expect(view.rows.map((row) => row.uid)).toEqual(['uid-fresh'])
+      expect(view.syncState).toBe('synced')
+    })
+    expect(sessionStorage.getItem(storedKey as string)).toContain('uid-fresh')
+    reloaded.dispose()
+  })
+
+  it('does not restore cache across contexts or when disconnected, and clears stale storage', async () => {
+    const live = await seedPodsCache()
+    live.setConnection(connected('other-context'))
+    expect(rowsOf(live, 'pods')).toHaveLength(0)
+    expect(live.getSnapshot().kinds.pods.loading).toBe(true)
+    expect(sessionStorage.length).toBe(0)
+    live.dispose()
+
+    const first = await seedPodsCache()
+    first.dispose()
+    const mismatched = new ResourceController(
+      fakeIpc({ getResourceSnapshot: () => new Promise<never>(() => undefined) }),
+    )
+    mismatched.start()
+    mismatched.setConnection(connected('other-context'))
+    expect(rowsOf(mismatched, 'pods')).toHaveLength(0)
+    expect(mismatched.getSnapshot().kinds.pods.loading).toBe(true)
+    expect(sessionStorage.length).toBe(0)
+    mismatched.dispose()
+
+    const second = await seedPodsCache()
+    second.dispose()
+    const disconnected = new ResourceController(
+      fakeIpc({ getResourceSnapshot: () => new Promise<never>(() => undefined) }),
+    )
+    disconnected.start()
+    disconnected.setConnection({ state: 'disconnected' })
+    expect(rowsOf(disconnected, 'pods')).toHaveLength(0)
+    expect(sessionStorage.length).toBe(0)
+    disconnected.dispose()
+  })
+
+  it('ignores and clears invalid stored cache payloads safely', async () => {
+    const first = await seedPodsCache()
+    const key = sessionStorage.key(0) as string
+    first.dispose()
+
+    sessionStorage.setItem(key, '{not-json')
+    const malformed = new ResourceController(
+      fakeIpc({ getResourceSnapshot: () => new Promise<never>(() => undefined) }),
+    )
+    malformed.start()
+    malformed.setConnection(connected())
+    expect(rowsOf(malformed, 'pods')).toHaveLength(0)
+    expect(malformed.getSnapshot().kinds.pods.loading).toBe(true)
+    expect(sessionStorage.getItem(key)).toBeNull()
+    malformed.dispose()
+
+    const second = await seedPodsCache()
+    const secondKey = sessionStorage.key(0) as string
+    second.dispose()
+    sessionStorage.setItem(
+      secondKey,
+      JSON.stringify({
+        version: 1,
+        context: 'minikube',
+        generation: 1,
+        kinds: { pods: { generation: 1, sequence: 0, rows: [{ kind: 'pods', name: '' }] } },
+      }),
+    )
+    const invalidRows = new ResourceController(
+      fakeIpc({ getResourceSnapshot: () => new Promise<never>(() => undefined) }),
+    )
+    invalidRows.start()
+    invalidRows.setConnection(connected())
+    expect(rowsOf(invalidRows, 'pods')).toHaveLength(0)
+    expect(invalidRows.getSnapshot().kinds.pods.loading).toBe(true)
+    expect(sessionStorage.getItem(secondKey)).toBeNull()
+    invalidRows.dispose()
+  })
+
+  it('clears persisted cache on explicit disconnect and connection error', async () => {
+    const controller = await seedPodsCache()
+    expect(sessionStorage.length).toBe(1)
+    controller.setConnection({ state: 'disconnected' })
+    expect(rowsOf(controller, 'pods')).toHaveLength(0)
+    expect(sessionStorage.length).toBe(0)
+    controller.dispose()
+
+    const errorController = await seedPodsCache()
+    expect(sessionStorage.length).toBe(1)
+    errorController.setConnection({
+      state: 'error',
+      context: 'minikube',
+      error: safeAppError('api_unreachable'),
+    })
+    expect(rowsOf(errorController, 'pods')).toHaveLength(0)
+    expect(sessionStorage.length).toBe(0)
+    errorController.dispose()
+  })
+
+  it('does not clear persisted cache on dispose', async () => {
+    const controller = await seedPodsCache()
+    expect(sessionStorage.length).toBe(1)
+    controller.dispose()
+    expect(sessionStorage.length).toBe(1)
   })
 
   it('does not fetch snapshots when only the selected namespace changes', async () => {

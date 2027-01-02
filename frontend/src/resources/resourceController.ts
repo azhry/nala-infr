@@ -58,6 +58,21 @@ type KindState = {
 
 const SYNC_STATES: readonly ResourceSyncState[] = ['pending', 'syncing', 'synced', 'error']
 const DELTA_OPERATIONS = ['added', 'modified', 'deleted'] as const
+const RESOURCE_CACHE_VERSION = 1
+const RESOURCE_CACHE_KEY = `nala-infr.resource-cache.v${RESOURCE_CACHE_VERSION}`
+
+type PersistedKindCache = {
+  generation: number
+  sequence: number
+  rows: ResourceRow[]
+}
+
+type PersistedResourceCache = {
+  version: typeof RESOURCE_CACHE_VERSION
+  context: string
+  generation: number | null
+  kinds: Partial<Record<WorkloadKindId, PersistedKindCache>>
+}
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -192,6 +207,82 @@ function parseBatch(raw: unknown): ResourceDeltaBatch | null {
   }
 }
 
+function getSessionStorage(): Storage | null {
+  try {
+    return typeof window === 'undefined' ? null : window.sessionStorage
+  } catch {
+    return null
+  }
+}
+
+function parsePersistedCache(raw: unknown): PersistedResourceCache | null {
+  if (!isObject(raw) || raw.version !== RESOURCE_CACHE_VERSION) {
+    return null
+  }
+  if (typeof raw.context !== 'string' || !raw.context || !isObject(raw.kinds)) {
+    return null
+  }
+  let generation: number | null = null
+  if (raw.generation !== null) {
+    if (!isRevision(raw.generation)) {
+      return null
+    }
+    generation = raw.generation
+  }
+  const kinds: Partial<Record<WorkloadKindId, PersistedKindCache>> = {}
+  for (const kind of WORKLOAD_KINDS) {
+    const entry = raw.kinds[kind]
+    if (entry === undefined) {
+      continue
+    }
+    if (
+      !isObject(entry) ||
+      !isRevision(entry.generation) ||
+      !isRevision(entry.sequence) ||
+      !Array.isArray(entry.rows)
+    ) {
+      return null
+    }
+    const rows: ResourceRow[] = []
+    for (const rawRow of entry.rows) {
+      const row = parseRow(rawRow, kind)
+      if (!row) {
+        return null
+      }
+      rows.push(row)
+    }
+    kinds[kind] = {
+      generation: entry.generation,
+      sequence: entry.sequence,
+      rows,
+    }
+  }
+  return {
+    version: RESOURCE_CACHE_VERSION,
+    context: raw.context,
+    generation,
+    kinds,
+  }
+}
+
+function safeStoredRow(row: ResourceRow): ResourceRow {
+  const metrics: Record<string, string> = {}
+  for (const [key, value] of Object.entries(row.metrics)) {
+    if (typeof value === 'string') {
+      metrics[key] = value
+    }
+  }
+  return {
+    kind: row.kind,
+    name: row.name,
+    namespace: row.namespace,
+    uid: row.uid,
+    status: row.status,
+    age: row.age,
+    metrics,
+  }
+}
+
 function emptyKindState(): KindState {
   return {
     rows: new Map(),
@@ -310,6 +401,135 @@ export class ResourceController {
     }
   }
 
+  private clearPersistedCache(): void {
+    const storage = getSessionStorage()
+    if (!storage) {
+      return
+    }
+    try {
+      storage.removeItem(RESOURCE_CACHE_KEY)
+    } catch {
+      // Storage access is best-effort and never breaks the renderer.
+    }
+  }
+
+  private clearPersistedCacheForOtherContext(context: string): void {
+    const storage = getSessionStorage()
+    if (!storage) {
+      return
+    }
+    let raw: string | null
+    try {
+      raw = storage.getItem(RESOURCE_CACHE_KEY)
+    } catch {
+      return
+    }
+    if (raw === null) {
+      return
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      this.clearPersistedCache()
+      return
+    }
+    const cache = parsePersistedCache(parsed)
+    if (!cache || cache.context !== context) {
+      this.clearPersistedCache()
+    }
+  }
+
+  private restorePersistedCache(context: string): boolean {
+    const storage = getSessionStorage()
+    if (!storage) {
+      return false
+    }
+    let raw: string | null
+    try {
+      raw = storage.getItem(RESOURCE_CACHE_KEY)
+    } catch {
+      return false
+    }
+    if (raw === null) {
+      return false
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      this.clearPersistedCache()
+      return false
+    }
+    const cache = parsePersistedCache(parsed)
+    if (!cache || cache.context !== context) {
+      this.clearPersistedCache()
+      return false
+    }
+    let restoredKind = false
+    this.sessionGeneration = cache.generation
+    for (const kind of WORKLOAD_KINDS) {
+      const entry = cache.kinds[kind]
+      if (!entry) {
+        continue
+      }
+      const state = this.ensureKind(kind)
+      const rows = new Map<string, ResourceRow>()
+      for (const row of entry.rows) {
+        rows.set(row.uid, row)
+      }
+      state.rows = rows
+      state.rowList = [...rows.values()]
+      state.syncState = 'synced'
+      state.error = null
+      state.hydrated = true
+      state.snapshotInFlight = false
+      state.requestedInSession = false
+      state.requestId = 0
+      state.generation = entry.generation
+      state.lastSequence = entry.sequence
+      state.buffered = []
+      restoredKind = true
+    }
+    return restoredKind
+  }
+
+  private persistCache(): void {
+    if (this.disposed || this.sessionContext === null) {
+      return
+    }
+    const storage = getSessionStorage()
+    if (!storage) {
+      return
+    }
+    const kinds: Partial<Record<WorkloadKindId, PersistedKindCache>> = {}
+    for (const kind of WORKLOAD_KINDS) {
+      const state = this.kindStates.get(kind)
+      if (!state?.hydrated || state.generation === null) {
+        continue
+      }
+      kinds[kind] = {
+        generation: state.generation,
+        sequence: state.lastSequence,
+        rows: state.rowList.map(safeStoredRow),
+      }
+    }
+    if (Object.keys(kinds).length === 0) {
+      return
+    }
+    const cache: PersistedResourceCache = {
+      version: RESOURCE_CACHE_VERSION,
+      context: this.sessionContext,
+      generation: this.sessionGeneration,
+      kinds,
+    }
+    try {
+      storage.setItem(RESOURCE_CACHE_KEY, JSON.stringify(cache))
+    } catch {
+      // Quota or unavailable storage must never affect live table rendering.
+    }
+  }
+
   private markHydratedForRefresh(): void {
     for (const kind of WORKLOAD_KINDS) {
       const state = this.ensureKind(kind)
@@ -345,11 +565,11 @@ export class ResourceController {
     }
     if (connection.state === 'connected') {
       if (this.sessionContext === null) {
-        this.beginSession(connection.context)
+        this.beginSession(connection.context, true)
         return
       }
       if (this.sessionContext !== connection.context) {
-        this.beginSession(connection.context)
+        this.beginSession(connection.context, false)
         return
       }
       if (!this.resourcesLive) {
@@ -372,22 +592,33 @@ export class ResourceController {
         return
       }
       if (connection.state === 'reconnecting' && this.sessionContext === null) {
+        this.sessionToken += 1
+        this.subscriptionToken += 1
+        if (this.restorePersistedCache(connection.context)) {
+          this.sessionContext = connection.context
+          this.resourcesLive = false
+          this.emit()
+        }
+        return
+      }
+      if (this.sessionContext === null) {
+        this.clearPersistedCacheForOtherContext(connection.context)
         return
       }
       // A different context or an in-progress connection to another context clears old data.
-      if (this.sessionContext !== null) {
-        this.endSession()
-      }
+      this.endSession()
       return
     }
 
     // Disconnected or connection-level error: clear caches and stale subscriptions/tokens.
     if (this.sessionContext !== null || this.unlisten || this.subscribePromise) {
       this.endSession()
+    } else {
+      this.clearPersistedCache()
     }
   }
 
-  private beginSession(context: string): void {
+  private beginSession(context: string, restore: boolean): void {
     this.sessionToken += 1
     this.subscriptionToken += 1
     this.teardownSubscription()
@@ -396,6 +627,11 @@ export class ResourceController {
     this.sessionContext = context
     this.sessionGeneration = null
     this.resourcesLive = true
+    if (restore) {
+      this.restorePersistedCache(context)
+    } else {
+      this.clearPersistedCache()
+    }
     const token = this.sessionToken
     this.emit()
     this.ensureSubscribed(token).then((subscribed) => {
@@ -414,6 +650,7 @@ export class ResourceController {
     this.subscribePromise = null
     this.teardownSubscription()
     this.resetKindStates()
+    this.clearPersistedCache()
     this.emit()
   }
 
@@ -569,6 +806,7 @@ export class ResourceController {
       }
       this.applyBatchToState(state, batch)
     }
+    this.persistCache()
     this.emit()
   }
 
@@ -653,6 +891,7 @@ export class ResourceController {
     }
     this.applyBatchToState(state, batch)
     this.sessionGeneration = state.generation
+    this.persistCache()
     this.emit()
   }
 }

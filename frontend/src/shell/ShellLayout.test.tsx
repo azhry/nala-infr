@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import App from '../App'
@@ -53,6 +53,10 @@ async function waitForConnected(ipc = connectedIpc()) {
   })
   return ipc
 }
+
+beforeEach(() => {
+  sessionStorage.clear()
+})
 
 describe('First-run and disconnected states', () => {
   it('explains kubeconfig paths on first run and refreshes contexts', async () => {
