@@ -385,8 +385,8 @@
   outline-offset: -2px;
 }
 
-.resource-table-select-header,
-.resource-table-select-cell {
+.resource-table th.resource-table-select-header,
+.resource-table td.resource-table-select-cell {
   width: 34px;
   min-width: 34px;
   padding: 0 4px;
