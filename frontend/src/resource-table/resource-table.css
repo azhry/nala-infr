@@ -541,6 +541,10 @@
     font-size: 11.5px;
   }
 
+  .resource-table-toolbar select {
+    padding-right: 2px;
+  }
+
   .resource-table-toolbar > .resource-table-search {
     flex-basis: 120px;
     max-width: 300px;
