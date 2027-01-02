@@ -21,6 +21,7 @@ html {
 }
 
 body {
+  overflow: hidden;
   font-family: var(--font-sans);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -28,6 +29,8 @@ body {
   -moz-osx-font-smoothing: grayscale;
   background: var(--color-bg);
   color: var(--color-text);
+  font-size: 13px;
+  line-height: 1.4;
 }
 
 button,
@@ -52,8 +55,8 @@ button:disabled {
 }
 
 ::selection {
-  background: rgba(45, 212, 191, 0.35);
-  color: #f8fafc;
+  background: rgba(76, 141, 255, 0.35);
+  color: #ffffff;
 }
 
 code,
@@ -64,9 +67,9 @@ kbd {
 kbd {
   display: inline-block;
   padding: 0.08rem 0.32rem;
-  border: 1px solid var(--color-border);
-  border-radius: 4px;
-  background: rgba(148, 163, 184, 0.12);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-input);
   color: var(--color-text);
   font-size: 0.72em;
   line-height: 1.4;

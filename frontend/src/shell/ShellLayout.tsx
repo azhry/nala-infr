@@ -663,7 +663,7 @@ function TabContent({ snapshot, resourceSnapshot, namespaceScope }: TabContentPr
         aria-labelledby={tabDomId(activeTab.id)}
         tabIndex={0}
       >
-        <header className="kind-panel-header">
+        <header className="kind-panel-header sr-only">
           <p className="state-eyebrow">{groupLabel}</p>
           <h2>{label}</h2>
         </header>
@@ -686,7 +686,7 @@ function TabContent({ snapshot, resourceSnapshot, namespaceScope }: TabContentPr
       aria-labelledby={tabDomId(activeTab.id)}
       tabIndex={0}
     >
-      <header className="kind-panel-header">
+      <header className="kind-panel-header sr-only">
         <p className="state-eyebrow">{groupLabel}</p>
         <h2>{label}</h2>
       </header>

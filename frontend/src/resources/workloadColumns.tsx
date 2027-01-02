@@ -33,11 +33,44 @@ function suspendLabel(value: string | undefined): string {
   return value
 }
 
+function statusTone(status: string): 'positive' | 'warning' | 'danger' | 'neutral' {
+  const normalized = status.toLowerCase()
+  if (
+    ['running', 'ready', 'active', 'complete', 'completed', 'succeeded', 'bound', 'available'].includes(
+      normalized,
+    )
+  ) {
+    return 'positive'
+  }
+  if (
+    ['pending', 'containercreating', 'terminating', 'progressing', 'updating', 'scheduled'].includes(
+      normalized,
+    )
+  ) {
+    return 'warning'
+  }
+  if (['failed', 'error', 'unknown', 'crashloopbackoff'].includes(normalized)) {
+    return 'danger'
+  }
+  return 'neutral'
+}
+
+function statusCell(row: ResourceRow) {
+  if (!row.status) {
+    return '—'
+  }
+  return (
+    <span className={'workload-status workload-status-' + statusTone(row.status)}>
+      {row.status}
+    </span>
+  )
+}
+
 const NAME: ResourceTableColumn<WorkloadTableRow> = {
   id: 'name',
   label: 'Name',
-  width: 240,
-  minWidth: 150,
+  width: 260,
+  minWidth: 160,
   hideable: false,
   cell: (row) => row.name,
   sortValue: (row) => row.name,
@@ -46,8 +79,8 @@ const NAME: ResourceTableColumn<WorkloadTableRow> = {
 const NAMESPACE: ResourceTableColumn<WorkloadTableRow> = {
   id: 'namespace',
   label: 'Namespace',
-  width: 170,
-  minWidth: 120,
+  width: 150,
+  minWidth: 110,
   cell: (row) => row.namespace ?? '—',
   sortValue: (row) => row.namespace ?? '',
 }
@@ -55,17 +88,17 @@ const NAMESPACE: ResourceTableColumn<WorkloadTableRow> = {
 const STATUS: ResourceTableColumn<WorkloadTableRow> = {
   id: 'status',
   label: 'Status',
-  width: 140,
-  minWidth: 100,
-  cell: (row) => row.status ?? '—',
+  width: 115,
+  minWidth: 90,
+  cell: (row) => statusCell(row),
   sortValue: (row) => row.status ?? '',
 }
 
 const AGE: ResourceTableColumn<WorkloadTableRow> = {
   id: 'age',
   label: 'Age',
-  width: 100,
-  minWidth: 80,
+  width: 80,
+  minWidth: 64,
   cell: (row) => row.age ?? '—',
   sortValue: (row) => row.age ?? '',
 }
@@ -74,13 +107,13 @@ function countColumn(
   id: string,
   label: string,
   metricKey: string,
-  width = 110,
+  width = 90,
 ): ResourceTableColumn<WorkloadTableRow> {
   return {
     id,
     label,
     width,
-    minWidth: 90,
+    minWidth: 68,
     cell: (row) => metricCell(row, metricKey),
     sortValue: (row) => metricNumber(row, metricKey),
   }
@@ -95,8 +128,8 @@ const POD_COLUMNS: readonly ResourceTableColumn<WorkloadTableRow>[] = [
   {
     id: 'node',
     label: 'Node',
-    width: 170,
-    minWidth: 110,
+    width: 150,
+    minWidth: 100,
     cell: (row) => metricCell(row, 'node'),
     sortValue: (row) => row.metrics.node ?? '',
   },
@@ -128,8 +161,8 @@ const JOB_COLUMNS: readonly ResourceTableColumn<WorkloadTableRow>[] = [
   {
     id: 'completions',
     label: 'Completions',
-    width: 130,
-    minWidth: 100,
+    width: 110,
+    minWidth: 80,
     cell: (row) => row.metrics.completions ?? row.metrics.succeeded ?? '—',
     sortValue: (row) =>
       metricNumber(row, 'completions') ?? metricNumber(row, 'succeeded') ?? null,
@@ -144,24 +177,24 @@ const CRON_JOB_COLUMNS: readonly ResourceTableColumn<WorkloadTableRow>[] = [
   {
     id: 'schedule',
     label: 'Schedule',
-    width: 160,
-    minWidth: 110,
+    width: 150,
+    minWidth: 100,
     cell: (row) => metricCell(row, 'schedule'),
     sortValue: (row) => row.metrics.schedule ?? '',
   },
   {
     id: 'suspend',
     label: 'Suspend',
-    width: 100,
-    minWidth: 80,
+    width: 90,
+    minWidth: 70,
     cell: (row) => suspendLabel(row.metrics.suspend),
     sortValue: (row) => suspendLabel(row.metrics.suspend),
   },
   {
     id: 'last_schedule',
     label: 'Last schedule',
-    width: 190,
-    minWidth: 130,
+    width: 170,
+    minWidth: 110,
     cell: (row) => row.metrics.last_schedule ?? '',
     sortValue: (row) => row.metrics.last_schedule ?? '',
   },

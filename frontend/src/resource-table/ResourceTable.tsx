@@ -41,6 +41,7 @@ export type ResourceTableProps<Row extends ResourceTableRow> = {
 
 const OVERSCAN_ROWS = 8
 const VIEWPORT_HEIGHT = 360
+const VIRTUAL_WINDOW_HEIGHT = 1200
 
 function clampWidth(width: number, minimum = 80): number {
   return Math.max(minimum, Math.min(800, width))
@@ -206,8 +207,8 @@ export function ResourceTable<Row extends ResourceTableRow>({
   )
 
   const density: ResourceTableDensity = preferences.density
-  const rowHeight = density === 'compact' ? 32 : 40
-  const windowSize = Math.ceil(VIEWPORT_HEIGHT / rowHeight) + OVERSCAN_ROWS * 2
+  const rowHeight = density === 'compact' ? 26 : 30
+  const windowSize = Math.ceil(VIRTUAL_WINDOW_HEIGHT / rowHeight) + OVERSCAN_ROWS * 2
   const maxStartIndex = Math.max(0, visibleRows.length - windowSize)
   const startIndex = Math.min(
     maxStartIndex,
@@ -328,19 +329,9 @@ export function ResourceTable<Row extends ResourceTableRow>({
   return (
     <section className={'resource-table-shell density-' + density}>
       <div className="resource-table-toolbar">
-        <label className="resource-table-search">
-          <span>{searchCopy}</span>
-          <input
-            type="search"
-            aria-label={searchCopy}
-            value={query}
-            onChange={(event) => setQuery(event.currentTarget.value)}
-            placeholder={searchPlaceholder}
-          />
-        </label>
         {scopedNamespace === null ? (
           <label className="resource-table-filter">
-            <span>Namespace filter</span>
+            <span className="sr-only">Namespace filter</span>
             <select
               aria-label="Filter by namespace"
               value={namespace}
@@ -365,8 +356,18 @@ export function ResourceTable<Row extends ResourceTableRow>({
             <span className="resource-table-scope-hint">Read-only scope</span>
           </div>
         )}
+        <label className="resource-table-search">
+          <span className="sr-only">{searchCopy}</span>
+          <input
+            type="search"
+            aria-label={searchCopy}
+            value={query}
+            onChange={(event) => setQuery(event.currentTarget.value)}
+            placeholder={searchPlaceholder}
+          />
+        </label>
         <label className="resource-table-filter">
-          <span>Status filter</span>
+          <span className="sr-only">Status filter</span>
           <select
             aria-label="Filter by status"
             value={status}
@@ -381,7 +382,7 @@ export function ResourceTable<Row extends ResourceTableRow>({
           </select>
         </label>
         <label className="resource-table-density">
-          <span>Row density</span>
+          <span className="sr-only">Row density</span>
           <select
             aria-label="Row density"
             value={density}
@@ -458,6 +459,17 @@ export function ResourceTable<Row extends ResourceTableRow>({
         >
           Clear filters
         </button>
+        <div className="resource-table-meta" role="status" aria-live="polite">
+          {loading
+            ? 'Loading ' + label.toLowerCase() + '…'
+            : error
+              ? label + ' could not be loaded.'
+              : visibleRows.length.toLocaleString() +
+                ' ' +
+                label.toLowerCase() +
+                ' ' +
+                (visibleRows.length === 1 ? 'item' : 'items')}
+        </div>
         {actions ? (
           <div className="resource-table-actions">
             <button
@@ -470,23 +482,15 @@ export function ResourceTable<Row extends ResourceTableRow>({
             >
               {actions.label ?? 'Actions'}
             </button>
-            <span id={actionsNoteId} className="resource-table-actions-note">
+            <span
+              id={actionsNoteId}
+              className="resource-table-actions-note"
+              title={actions.disabledReason}
+            >
               {actions.disabledReason}
             </span>
           </div>
         ) : null}
-      </div>
-
-      <div className="resource-table-meta" role="status" aria-live="polite">
-        {loading
-          ? 'Loading ' + label.toLowerCase() + '…'
-          : error
-            ? label + ' could not be loaded.'
-            : visibleRows.length.toLocaleString() +
-              ' ' +
-              label.toLowerCase() +
-              ' ' +
-              (visibleRows.length === 1 ? 'item' : 'items')}
       </div>
 
       <div
@@ -523,6 +527,7 @@ export function ResourceTable<Row extends ResourceTableRow>({
                     scope="col"
                     role="columnheader"
                     aria-sort={sortLabel(sort, column.id)}
+                    data-column={column.id}
                     key={column.id}
                     style={{ width, minWidth: column.minWidth ?? 100 }}
                   >
@@ -647,6 +652,7 @@ export function ResourceTable<Row extends ResourceTableRow>({
                       {visibleColumns.map((column) => (
                         <td
                           role="cell"
+                          data-column={column.id}
                           key={column.id}
                           style={{ width: preferences.columnWidths[column.id] ?? column.width ?? 180 }}
                         >
