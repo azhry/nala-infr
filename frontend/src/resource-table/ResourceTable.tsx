@@ -354,7 +354,17 @@ export function ResourceTable<Row extends ResourceTableRow>({
               ))}
             </select>
           </label>
-        ) : null}
+        ) : (
+          <div
+            className="resource-table-scope"
+            role="group"
+            aria-label={'Namespace scope: ' + scopedNamespace + ' (read-only)'}
+          >
+            <span className="resource-table-scope-label">Namespace:</span>{' '}
+            <span className="resource-table-scope-value">{scopedNamespace}</span>{' '}
+            <span className="resource-table-scope-hint">Read-only scope</span>
+          </div>
+        )}
         <label className="resource-table-filter">
           <span>Status filter</span>
           <select
@@ -604,6 +614,7 @@ export function ResourceTable<Row extends ResourceTableRow>({
                       aria-rowindex={rowIndex + 2}
                       aria-selected={selected}
                       data-resource-row="true"
+                      data-health={row.health?.tone}
                       key={row.uid}
                       tabIndex={0}
                       ref={(element) => {

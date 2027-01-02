@@ -248,13 +248,13 @@ describe('ResourceTable', () => {
     expect(onRowActivate).toHaveBeenCalledTimes(2)
   })
 
-  it('hides the local namespace selector and resets a stale local namespace filter under namespaceScope', async () => {
+  it('replaces the local namespace selector with a read-only scope indicator and resets a stale local filter', async () => {
     const user = userEvent.setup()
     const { rerender } = render(
       <ResourceTable kindId="scoped" label="Pods" rows={rows} columns={columns} />,
     )
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Filter by namespace' }), 'apps')
-    expect(screen.getByText('2 pods items')).toBeInTheDocument()
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Filter by namespace' }), 'jobs')
+    expect(screen.getByText('1 pods item')).toBeInTheDocument()
 
     const scopedRows = rows.filter((row) => row.namespace === 'apps')
     rerender(
@@ -267,6 +267,12 @@ describe('ResourceTable', () => {
       />,
     )
     expect(screen.queryByRole('combobox', { name: 'Filter by namespace' })).not.toBeInTheDocument()
+    const appsScope = screen.getByRole('group', {
+      name: 'Namespace scope: apps (read-only)',
+    })
+    expect(within(appsScope).getByText('Namespace:')).toBeInTheDocument()
+    expect(within(appsScope).getByText('apps')).toBeInTheDocument()
+    expect(within(appsScope).getByText('Read-only scope')).toBeInTheDocument()
     expect(screen.getByText('2 pods items')).toBeInTheDocument()
 
     rerender(
@@ -278,6 +284,10 @@ describe('ResourceTable', () => {
         namespaceScope="jobs"
       />,
     )
+    const jobsScope = screen.getByRole('group', {
+      name: 'Namespace scope: jobs (read-only)',
+    })
+    expect(within(jobsScope).getByText('jobs')).toBeInTheDocument()
     expect(screen.getByText('1 pods item')).toBeInTheDocument()
     expect(screen.getByText('batch-runner')).toBeInTheDocument()
 
@@ -354,11 +364,15 @@ describe('ResourceTable', () => {
     )
 
     const unhealthyRow = screen.getByRole('row', { name: /edge-api/ })
+    expect(unhealthyRow).toHaveAttribute('data-health', 'unhealthy')
     expect(within(unhealthyRow).getByText('Unhealthy')).toBeInTheDocument()
-    expect(within(unhealthyRow).getByLabelText('Health: Unhealthy')).toHaveAttribute(
-      'data-health',
-      'unhealthy',
-    )
+    const badge = within(unhealthyRow).getByLabelText('Health: Unhealthy')
+    expect(badge).toHaveAttribute('data-health', 'unhealthy')
+    expect(badge).toHaveClass('tone-unhealthy')
+    expect(badge.querySelector('.resource-table-health-dot')).not.toBeNull()
+
+    const healthyRow = screen.getByRole('row', { name: /batch-runner/ })
+    expect(healthyRow).toHaveAttribute('data-health', 'healthy')
 
     const actions = screen.getByRole('button', { name: 'Actions' })
     expect(actions).toBeDisabled()

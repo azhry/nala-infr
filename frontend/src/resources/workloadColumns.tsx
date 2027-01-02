@@ -20,6 +20,19 @@ function metricNumber(row: ResourceRow, key: string): number | null {
   return Number.isFinite(parsed) ? parsed : null
 }
 
+function suspendLabel(value: string | undefined): string {
+  if (value === undefined || value === '') {
+    return '-'
+  }
+  if (value === 'true') {
+    return 'Yes'
+  }
+  if (value === 'false') {
+    return 'No'
+  }
+  return value
+}
+
 const NAME: ResourceTableColumn<WorkloadTableRow> = {
   id: 'name',
   label: 'Name',
@@ -141,8 +154,8 @@ const CRON_JOB_COLUMNS: readonly ResourceTableColumn<WorkloadTableRow>[] = [
     label: 'Suspend',
     width: 100,
     minWidth: 80,
-    cell: (row) => row.metrics.suspend ?? '',
-    sortValue: (row) => row.metrics.suspend ?? '',
+    cell: (row) => suspendLabel(row.metrics.suspend),
+    sortValue: (row) => suspendLabel(row.metrics.suspend),
   },
   {
     id: 'last_schedule',

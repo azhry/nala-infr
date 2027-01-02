@@ -5,6 +5,7 @@ import { ResourceDetailDrawer } from './ResourceDetailDrawer'
 import { READ_ONLY_ACTION_REASON } from './workloadActions'
 import { workloadColumns, type WorkloadTableRow } from './workloadColumns'
 import { evaluateWorkloadHealth, summarizePods } from './workloadHealth'
+import './workloads.css'
 
 type WorkloadPanelProps = {
   kind: WorkloadKindId

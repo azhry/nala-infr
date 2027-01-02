@@ -746,7 +746,7 @@ describe('Workload views', () => {
         metrics: { schedule: '*/5 * * * *', suspend: 'false' },
       }),
       columns: ['Name', 'Namespace', 'Schedule', 'Suspend', 'Last schedule', 'Status', 'Age'],
-      values: ['cron-a', 'alpha', '*/5 * * * *', 'false', 'Scheduled', '6d'],
+      values: ['cron-a', 'alpha', '*/5 * * * *', 'No', 'Scheduled', '6d'],
     },
   ]
 
@@ -775,6 +775,49 @@ describe('Workload views', () => {
       // Selection cell + Name + Namespace + Schedule + Suspend + Last schedule
       expect(cells[5]?.textContent).toBe('')
     }
+  })
+
+  it('formats boolean-like CronJob suspend values as Yes and No with raw fallback', async () => {
+    await renderWorkloadTab({
+      kind: 'cron_jobs',
+      snapshots: {
+        cron_jobs: resourceSnapshot('cron_jobs', [
+          resourceRow('cron_jobs', {
+            name: 'cron-suspended',
+            namespace: 'alpha',
+            uid: 'uid-cron-suspended',
+            metrics: { schedule: '0 * * * *', suspend: 'true' },
+          }),
+          resourceRow('cron_jobs', {
+            name: 'cron-active',
+            namespace: 'alpha',
+            uid: 'uid-cron-active',
+            metrics: { schedule: '*/5 * * * *', suspend: 'false' },
+          }),
+          resourceRow('cron_jobs', {
+            name: 'cron-unknown',
+            namespace: 'alpha',
+            uid: 'uid-cron-unknown',
+            metrics: { schedule: '*/5 * * * *', suspend: 'unknown' },
+          }),
+          resourceRow('cron_jobs', {
+            name: 'cron-missing',
+            namespace: 'alpha',
+            uid: 'uid-cron-missing',
+            metrics: { schedule: '*/5 * * * *' },
+          }),
+        ]),
+      },
+    })
+    const table = await screen.findByRole('table', { name: 'CronJobs resources' })
+    const suspendedRow = within(table).getByRole('row', { name: /cron-suspended/ })
+    expect(within(suspendedRow).getByText('Yes')).toBeInTheDocument()
+    const activeRow = within(table).getByRole('row', { name: /cron-active/ })
+    expect(within(activeRow).getByText('No')).toBeInTheDocument()
+    const unknownRow = within(table).getByRole('row', { name: /cron-unknown/ })
+    expect(within(unknownRow).getByText('unknown')).toBeInTheDocument()
+    const missingRow = within(table).getByRole('row', { name: /cron-missing/ })
+    expect(within(missingRow).getAllByText('-').length).toBeGreaterThan(0)
   })
 
   it('falls back to succeeded for jobs completions and keeps cron last_schedule blank when absent', async () => {
@@ -832,6 +875,9 @@ describe('Workload views', () => {
     })
     expect(await screen.findByText('No pods in namespace "default".')).toBeInTheDocument()
     expect(screen.queryByRole('combobox', { name: 'Filter by namespace' })).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('group', { name: 'Namespace scope: default (read-only)' }),
+    ).toHaveTextContent('Namespace: default')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
@@ -1186,6 +1232,13 @@ describe('Workload views', () => {
     const secondDialog = await screen.findByRole('dialog')
     expect(within(secondDialog).getByRole('heading', { name: 'pod-beta' })).toBeInTheDocument()
     await user.click(within(secondDialog).getByRole('button', { name: 'Close resource details' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    await user.click(screen.getByRole('row', { name: /pod-beta/ }))
+    await screen.findByRole('dialog')
+    const backdrop = document.querySelector('.resource-detail-backdrop')
+    expect(backdrop).not.toBeNull()
+    await user.click(backdrop as HTMLElement)
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(getResourceSnapshot).toHaveBeenCalledTimes(7)
   })
