@@ -21,6 +21,8 @@ import { ResourceTable } from '../resource-table/ResourceTable'
 import { ResourceTableBenchmark } from '../resource-table/ResourceTableBenchmark'
 import { COMMON_RESOURCE_COLUMNS } from '../resource-table/defaultColumns'
 import type { ResourceTableRow } from '../resource-table/types'
+import { WorkloadPanel } from '../resources/WorkloadPanel'
+import { isWorkloadKind, type ResourceCacheSnapshot } from '../resources/resourceController'
 import type { ShellController, ShellSnapshot } from './state'
 import type { ConnectionStatus, ContextsPayload } from './types'
 import './shell.css'
@@ -56,6 +58,21 @@ function connectionTone(status: ConnectionStatus): string {
     case 'error':
       return 'danger'
   }
+}
+
+function activeWorkloadNamespace(snapshot: ShellSnapshot): string | null {
+  const selection = snapshot.shell.namespace_selection
+  if (selection?.kind === 'all') {
+    return null
+  }
+  if (selection?.kind === 'namespace') {
+    return selection.name
+  }
+  const connection = snapshot.connection
+  if (connection.state === 'connected' || connection.state === 'reconnecting') {
+    return connection.namespace
+  }
+  return null
 }
 
 function currentNamespaceLabel(snapshot: ShellSnapshot): string {
@@ -609,7 +626,13 @@ function TabStrip({ controller, snapshot }: TabStripProps) {
   )
 }
 
-function TabContent({ snapshot }: { snapshot: ShellSnapshot }) {
+type TabContentProps = {
+  snapshot: ShellSnapshot
+  resourceSnapshot: ResourceCacheSnapshot
+  namespaceScope: string | null
+}
+
+function TabContent({ snapshot, resourceSnapshot, namespaceScope }: TabContentProps) {
   const [benchmarkOpen, setBenchmarkOpen] = useState(false)
   const activeTab = snapshot.shell.open_tabs.find(
     (tab) => tab.id === snapshot.shell.active_tab_id,
@@ -630,6 +653,31 @@ function TabContent({ snapshot }: { snapshot: ShellSnapshot }) {
   const label = kindLabel(activeTab.kind)
   const groupLabel = kindGroupLabel(activeTab.kind)
   const panelDom = `shell-tabpanel-${activeTab.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`
+  if (isWorkloadKind(activeTab.kind)) {
+    const kind = activeTab.kind
+    return (
+      <section
+        className="kind-panel"
+        role="tabpanel"
+        id={panelDom}
+        aria-labelledby={tabDomId(activeTab.id)}
+        tabIndex={0}
+      >
+        <header className="kind-panel-header">
+          <p className="state-eyebrow">{groupLabel}</p>
+          <h2>{label}</h2>
+        </header>
+        <div className="kind-panel-body">
+          <WorkloadPanel
+            kind={kind}
+            label={label}
+            view={resourceSnapshot.kinds[kind]}
+            namespaceScope={namespaceScope}
+          />
+        </div>
+      </section>
+    )
+  }
   return (
     <section
       className="kind-panel"
@@ -684,6 +732,11 @@ export function ShellLayout({ controller }: ShellLayoutProps) {
     controller.subscribe,
     controller.getSnapshot,
     controller.getSnapshot,
+  )
+  const resourceSnapshot = useSyncExternalStore(
+    controller.resources.subscribe,
+    controller.resources.getSnapshot,
+    controller.resources.getSnapshot,
   )
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [contextMenuOpen, setContextMenuOpen] = useState(false)
@@ -956,7 +1009,12 @@ export function ShellLayout({ controller }: ShellLayoutProps) {
               returnLabel="Return to the connection screen"
             />
           ) : isConnected ? (
-            <TabContent key={snapshot.shell.active_tab_id ?? 'empty'} snapshot={snapshot} />
+            <TabContent
+              key={snapshot.shell.active_tab_id ?? 'empty'}
+              snapshot={snapshot}
+              resourceSnapshot={resourceSnapshot}
+              namespaceScope={activeWorkloadNamespace(snapshot)}
+            />
           ) : (
             <StatePanel
               controller={controller}

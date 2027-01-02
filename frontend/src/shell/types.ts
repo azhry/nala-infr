@@ -1,5 +1,8 @@
+import type { ResourceKindId } from './catalog'
+
 export const CONTEXTS_UPDATED_EVENT = 'cluster:contexts-updated'
 export const CONNECTION_STATUS_EVENT = 'cluster:connection-status'
+export const RESOURCE_CACHE_DELTA_EVENT = 'resource-cache:delta'
 
 export const ERROR_MESSAGES = {
   kubeconfig_missing: 'Kubeconfig file was not found.',
@@ -55,6 +58,47 @@ export type ConnectionStatus =
   | { state: 'connected'; context: string; namespace: string }
   | { state: 'reconnecting'; context: string; namespace: string; attempt: number }
   | { state: 'error'; context: string | null; error: AppError }
+
+export type ResourceSyncState = 'pending' | 'syncing' | 'synced' | 'error'
+
+export type ResourceRow = {
+  kind: ResourceKindId
+  name: string
+  namespace: string | null
+  uid: string
+  status: string | null
+  age: string | null
+  metrics: Record<string, string>
+}
+
+export type ResourceSnapshot = {
+  context: string
+  generation: number
+  kind: ResourceKindId
+  namespace: string | null
+  sync_state: ResourceSyncState
+  error: AppError | null
+  sequence: number
+  rows: ResourceRow[]
+}
+
+export type ResourceDeltaOperation = 'added' | 'modified' | 'deleted'
+
+export type ResourceDeltaChange = {
+  operation: ResourceDeltaOperation
+  row: ResourceRow
+}
+
+export type ResourceDeltaBatch = {
+  context: string
+  generation: number
+  sequence: number
+  kind: ResourceKindId
+  namespace: string | null
+  sync_state: ResourceSyncState
+  error: AppError | null
+  changes: ResourceDeltaChange[]
+}
 
 export type NamespaceSelection =
   | { kind: 'all' }

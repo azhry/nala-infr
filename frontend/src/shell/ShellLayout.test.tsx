@@ -1,19 +1,26 @@
 import { describe, expect, it, vi } from 'vitest'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import App from '../App'
 import { safeAppError } from './ipc'
+import type { ResourceKindId } from './catalog'
 import {
   connectedStatus,
   contextsPayload,
   deferred,
   fakeIpc,
   namespacesPayload,
+  resourceDeltaBatch,
+  resourceRow,
+  resourceSnapshot,
 } from './testSupport'
 import {
   CONNECTION_STATUS_EVENT,
   CONTEXTS_UPDATED_EVENT,
+  RESOURCE_CACHE_DELTA_EVENT,
   type ConnectionStatus,
+  type NamespaceSelection,
+  type ResourceSnapshot,
   type ShellUiState,
 } from './types'
 
@@ -587,5 +594,599 @@ describe('Command palette and keyboard navigation', () => {
       'aria-expanded',
       'false',
     )
+  })
+})
+
+type SnapshotFactory =
+  | ResourceSnapshot
+  | (() => Promise<ResourceSnapshot>)
+
+async function renderWorkloadTab(options: {
+  kind?: ResourceKindId
+  namespaceSelection?: NamespaceSelection
+  snapshots?: Partial<Record<ResourceKindId, SnapshotFactory>>
+  overrides?: Parameters<typeof fakeIpc>[0]
+} = {}) {
+  const kind = options.kind ?? 'pods'
+  const getResourceSnapshot = vi.fn((requestedKind: ResourceKindId) => {
+    const provided = options.snapshots?.[requestedKind]
+    if (typeof provided === 'function') return provided()
+    if (provided) return Promise.resolve(provided)
+    return Promise.resolve(resourceSnapshot(requestedKind))
+  })
+  const ipc = connectedIpc({
+    getShellState: () =>
+      Promise.resolve(
+        savedState({
+          last_context: 'minikube',
+          namespace_selection: options.namespaceSelection ?? { kind: 'all' },
+          open_tabs: [{ id: `kind:${kind}`, kind }],
+          active_tab_id: `kind:${kind}`,
+        }),
+      ),
+    getResourceSnapshot,
+    listNamespaces: () =>
+      Promise.resolve(
+        namespacesPayload('minikube', 'default', ['default', 'alpha', 'beta', 'kube-system']),
+      ),
+    ...options.overrides,
+  })
+  render(<App ipc={ipc} />)
+  await waitFor(() => {
+    expect(
+      screen.getByRole('status', { name: /connection status: connected/i }),
+    ).toBeInTheDocument()
+  })
+  return { ipc, getResourceSnapshot }
+}
+
+function emitResourceDelta(ipc: ReturnType<typeof fakeIpc>, payload: unknown) {
+  act(() => {
+    ipc.emit(RESOURCE_CACHE_DELTA_EVENT, payload)
+  })
+}
+
+describe('Workload views', () => {
+  const cases: Array<{
+    kind: ResourceKindId
+    label: string
+    row: ReturnType<typeof resourceRow>
+    columns: string[]
+    values: string[]
+  }> = [
+    {
+      kind: 'pods',
+      label: 'Pods',
+      row: resourceRow('pods', {
+        name: 'pod-a',
+        namespace: 'alpha',
+        uid: 'uid-pod-a',
+        status: 'Running',
+        age: '2m',
+        metrics: { containers_ready: '2/2', restart_count: '0', node: 'node-a' },
+      }),
+      columns: ['Name', 'Namespace', 'Status', 'Ready', 'Restarts', 'Node', 'Age'],
+      values: ['pod-a', 'alpha', 'Running', '2/2', '0', 'node-a', '2m'],
+    },
+    {
+      kind: 'deployments',
+      label: 'Deployments',
+      row: resourceRow('deployments', {
+        name: 'deploy-a',
+        namespace: 'alpha',
+        uid: 'uid-deploy-a',
+        age: '4d',
+        metrics: { ready: '2', desired: '3', available: '2' },
+      }),
+      columns: ['Name', 'Namespace', 'Ready', 'Desired', 'Available', 'Age'],
+      values: ['deploy-a', 'alpha', '2', '3', '2', '4d'],
+    },
+    {
+      kind: 'stateful_sets',
+      label: 'StatefulSets',
+      row: resourceRow('stateful_sets', {
+        name: 'sts-a',
+        namespace: 'alpha',
+        uid: 'uid-sts-a',
+        age: '1d',
+        metrics: { ready: '1', desired: '2', available: '1' },
+      }),
+      columns: ['Name', 'Namespace', 'Ready', 'Desired', 'Available', 'Age'],
+      values: ['sts-a', 'alpha', '1', '2', '1', '1d'],
+    },
+    {
+      kind: 'daemon_sets',
+      label: 'DaemonSets',
+      row: resourceRow('daemon_sets', {
+        name: 'ds-a',
+        namespace: 'alpha',
+        uid: 'uid-ds-a',
+        age: '3h',
+        metrics: { ready: '1', desired: '2', available: '1', updated: '1' },
+      }),
+      columns: ['Name', 'Namespace', 'Ready', 'Desired', 'Available', 'Updated', 'Age'],
+      values: ['ds-a', 'alpha', '1', '2', '1', '1', '3h'],
+    },
+    {
+      kind: 'replica_sets',
+      label: 'ReplicaSets',
+      row: resourceRow('replica_sets', {
+        name: 'rs-a',
+        namespace: 'alpha',
+        uid: 'uid-rs-a',
+        age: '2d',
+        metrics: { ready: '2', desired: '2', available: '2' },
+      }),
+      columns: ['Name', 'Namespace', 'Ready', 'Desired', 'Available', 'Age'],
+      values: ['rs-a', 'alpha', '2', '2', '2', '2d'],
+    },
+    {
+      kind: 'jobs',
+      label: 'Jobs',
+      row: resourceRow('jobs', {
+        name: 'job-a',
+        namespace: 'alpha',
+        uid: 'uid-job-a',
+        status: 'Complete',
+        age: '5m',
+        metrics: { completions: '4', succeeded: '4' },
+      }),
+      columns: ['Name', 'Namespace', 'Completions', 'Status', 'Age'],
+      values: ['job-a', 'alpha', '4', 'Complete', '5m'],
+    },
+    {
+      kind: 'cron_jobs',
+      label: 'CronJobs',
+      row: resourceRow('cron_jobs', {
+        name: 'cron-a',
+        namespace: 'alpha',
+        uid: 'uid-cron-a',
+        status: 'Scheduled',
+        age: '6d',
+        metrics: { schedule: '*/5 * * * *', suspend: 'false' },
+      }),
+      columns: ['Name', 'Namespace', 'Schedule', 'Suspend', 'Last schedule', 'Status', 'Age'],
+      values: ['cron-a', 'alpha', '*/5 * * * *', 'false', 'Scheduled', '6d'],
+    },
+  ]
+
+  it.each(cases)('renders $label with kind-specific columns and values', async (entry) => {
+    await renderWorkloadTab({
+      kind: entry.kind,
+      snapshots: {
+        [entry.kind]: resourceSnapshot(entry.kind, [entry.row]),
+      },
+    })
+    const table = await screen.findByRole('table', { name: entry.label + ' resources' })
+    const headers = within(table)
+      .getAllByRole('columnheader')
+      .map(
+        (header) =>
+          header.querySelector('.resource-table-heading-label, .resource-table-sort span')
+            ?.textContent ?? header.textContent?.trim(),
+      )
+    expect(headers).toEqual(['Selection', ...entry.columns])
+    const row = within(table).getByRole('row', { name: new RegExp(entry.row.name) })
+    for (const value of entry.values) {
+      expect(within(row).getAllByText(value).length).toBeGreaterThan(0)
+    }
+    if (entry.kind === 'cron_jobs') {
+      const cells = row.querySelectorAll('td')
+      // Selection cell + Name + Namespace + Schedule + Suspend + Last schedule
+      expect(cells[5]?.textContent).toBe('')
+    }
+  })
+
+  it('falls back to succeeded for jobs completions and keeps cron last_schedule blank when absent', async () => {
+    await renderWorkloadTab({
+      kind: 'jobs',
+      snapshots: {
+        jobs: resourceSnapshot('jobs', [
+          resourceRow('jobs', {
+            name: 'job-fallback',
+            uid: 'uid-job-fallback',
+            status: 'Complete',
+            metrics: { succeeded: '2' },
+          }),
+        ]),
+      },
+    })
+    const table = await screen.findByRole('table', { name: 'Jobs resources' })
+    const row = within(table).getByRole('row', { name: /job-fallback/ })
+    expect(within(row).getByText('2')).toBeInTheDocument()
+  })
+
+  it('shows loading before a snapshot installs and never over stale hydrated rows', async () => {
+    const gate = deferred<ResourceSnapshot>()
+    await renderWorkloadTab({
+      snapshots: { pods: () => gate.promise },
+    })
+    expect(await screen.findByText('Loading resources…')).toBeInTheDocument()
+    expect(screen.getByText('Loading pods…')).toBeInTheDocument()
+
+    gate.resolve(
+      resourceSnapshot('pods', [
+        resourceRow('pods', {
+          name: 'pod-loaded',
+          uid: 'uid-pod-loaded',
+          status: 'Running',
+          metrics: { containers_ready: '1/1', restart_count: '0' },
+        }),
+      ]),
+    )
+    expect(await screen.findByText('pod-loaded')).toBeInTheDocument()
+    expect(screen.queryByText('Loading resources…')).not.toBeInTheDocument()
+  })
+
+  it('shows empty and scoped empty states distinctly from loading and error', async () => {
+    const first = await renderWorkloadTab({ snapshots: { pods: resourceSnapshot('pods', []) } })
+    expect(await screen.findByText('No pods found.')).toBeInTheDocument()
+    expect(screen.getByText('0 pods items')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(first.getResourceSnapshot).toHaveBeenCalledTimes(7)
+    cleanup()
+
+    await renderWorkloadTab({
+      namespaceSelection: { kind: 'namespace', name: 'default' },
+      snapshots: { pods: resourceSnapshot('pods', []) },
+    })
+    expect(await screen.findByText('No pods in namespace "default".')).toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'Filter by namespace' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    { name: 'All namespaces', selection: { kind: 'all' } as NamespaceSelection },
+    {
+      name: 'single namespace',
+      selection: { kind: 'namespace', name: 'default' } as NamespaceSelection,
+    },
+  ])('shows error with zero rows in $name scope', async ({ selection }) => {
+    await renderWorkloadTab({
+      namespaceSelection: selection,
+      snapshots: {
+        pods: resourceSnapshot('pods', [], {
+          sync_state: 'error',
+          error: safeAppError('api_unreachable'),
+        }),
+      },
+    })
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Kubernetes API server is unreachable.',
+    )
+    expect(screen.getByText('Pods could not be loaded.')).toBeInTheDocument()
+    expect(screen.queryByText(/No pods/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Loading resources/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Pod status summary' })).not.toBeInTheDocument()
+  })
+
+  it.each([
+    { name: 'All namespaces', selection: { kind: 'all' } as NamespaceSelection },
+    {
+      name: 'single namespace',
+      selection: { kind: 'namespace', name: 'default' } as NamespaceSelection,
+    },
+  ])('derives filtered-empty locally in $name scope', async ({ selection }) => {
+    const user = userEvent.setup()
+    await renderWorkloadTab({
+      namespaceSelection: selection,
+      snapshots: {
+        pods: resourceSnapshot('pods', [
+          resourceRow('pods', { name: 'pod-visible', namespace: 'default', uid: 'uid-visible' }),
+        ]),
+      },
+    })
+    expect(await screen.findByText('pod-visible')).toBeInTheDocument()
+    await user.type(screen.getByRole('searchbox', { name: /search pods/i }), 'no-such-pod')
+    expect(await screen.findByText('No resources match the current filters.')).toBeInTheDocument()
+  })
+
+  it('keeps hydrated rows visible under syncing and error notices and updates live', async () => {
+    const { ipc, getResourceSnapshot } = await renderWorkloadTab({
+      snapshots: {
+        pods: resourceSnapshot('pods', [
+          resourceRow('pods', {
+            name: 'pod-live',
+            uid: 'uid-live',
+            status: 'Running',
+            age: '1m',
+            metrics: { containers_ready: '1/1', restart_count: '0', node: 'node-a' },
+          }),
+        ]),
+      },
+    })
+    expect(await screen.findByText('pod-live')).toBeInTheDocument()
+    expect(getResourceSnapshot).toHaveBeenCalledTimes(7)
+
+    emitResourceDelta(
+      ipc,
+      resourceDeltaBatch('pods', [], { sequence: 1, sync_state: 'syncing' }),
+    )
+    expect(await screen.findByText(/syncing pods.*showing cached rows/i)).toBeInTheDocument()
+    expect(screen.getByText('pod-live')).toBeInTheDocument()
+
+    emitResourceDelta(
+      ipc,
+      resourceDeltaBatch(
+        'pods',
+        [
+          {
+            operation: 'modified',
+            row: resourceRow('pods', {
+              name: 'pod-live',
+              uid: 'uid-live',
+              status: 'Running',
+              age: '2m',
+              metrics: { containers_ready: '2/2', restart_count: '1', node: 'node-a' },
+            }),
+          },
+        ],
+        { sequence: 2, sync_state: 'synced' },
+      ),
+    )
+    expect(await screen.findByText('2/2')).toBeInTheDocument()
+    const liveRow = screen.getByRole('row', { name: /pod-live/ })
+    expect(within(liveRow).getByText('Unhealthy')).toBeInTheDocument()
+
+    emitResourceDelta(
+      ipc,
+      resourceDeltaBatch('pods', [], {
+        sequence: 3,
+        sync_state: 'error',
+        error: safeAppError('api_unreachable'),
+      }),
+    )
+    expect(
+      await screen.findByText(/showing cached pods.*latest sync failed.*unreachable/i),
+    ).toBeInTheDocument()
+    expect(screen.getByText('pod-live')).toBeInTheDocument()
+    expect(screen.queryByText('Loading resources…')).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(getResourceSnapshot).toHaveBeenCalledTimes(7)
+  })
+
+  it('scopes pod summary to the active namespace and updates live with accessible health text', async () => {
+    const user = userEvent.setup()
+    const rows = [
+      resourceRow('pods', {
+        name: 'pod-ok',
+        namespace: 'alpha',
+        uid: 'uid-ok',
+        status: 'Running',
+        metrics: { containers_ready: '2/2', restart_count: '0' },
+      }),
+      resourceRow('pods', {
+        name: 'pod-degraded',
+        namespace: 'alpha',
+        uid: 'uid-degraded',
+        status: 'Running',
+        metrics: { containers_ready: '1/2', restart_count: '0' },
+      }),
+      resourceRow('pods', {
+        name: 'pod-beta-restarts',
+        namespace: 'beta',
+        uid: 'uid-beta-restarts',
+        status: 'Running',
+        metrics: { containers_ready: '2/2', restart_count: '2' },
+      }),
+      resourceRow('pods', {
+        name: 'pod-pending',
+        namespace: 'alpha',
+        uid: 'uid-pending',
+        status: 'Pending',
+        metrics: {},
+      }),
+      resourceRow('pods', {
+        name: 'pod-beta-failed',
+        namespace: 'beta',
+        uid: 'uid-beta-failed',
+        status: 'Failed',
+        metrics: {},
+      }),
+      resourceRow('pods', {
+        name: 'pod-beta-done',
+        namespace: 'beta',
+        uid: 'uid-beta-done',
+        status: 'Succeeded',
+        metrics: { containers_ready: '1/1', restart_count: '5' },
+      }),
+    ]
+    const { ipc, getResourceSnapshot } = await renderWorkloadTab({
+      snapshots: { pods: resourceSnapshot('pods', rows) },
+    })
+    expect(await screen.findByText('pod-ok')).toBeInTheDocument()
+
+    const summary = screen.getByRole('region', { name: 'Pod status summary' })
+    function summaryValue(label: string) {
+      return within(summary).getByText(label).nextElementSibling?.textContent
+    }
+    expect(summaryValue('Total pods')).toBe('6')
+    expect(summaryValue('Running')).toBe('3')
+    expect(summaryValue('Unhealthy')).toBe('4')
+    expect(summaryValue('Needs attention')).toBe('2')
+
+    const degradedRow = screen.getByRole('row', { name: /pod-degraded/ })
+    expect(within(degradedRow).getByText('Unhealthy')).toBeInTheDocument()
+    expect(within(degradedRow).getByLabelText('Health: Unhealthy')).toBeInTheDocument()
+    const doneRow = screen.getByRole('row', { name: /pod-beta-done/ })
+    expect(within(doneRow).queryByText('Unhealthy')).not.toBeInTheDocument()
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Namespace' }), 'alpha')
+    await waitFor(() => {
+      expect(summaryValue('Total pods')).toBe('3')
+      expect(summaryValue('Running')).toBe('2')
+      expect(summaryValue('Unhealthy')).toBe('2')
+      expect(summaryValue('Needs attention')).toBe('1')
+    })
+    expect(screen.queryByText('pod-beta-failed')).not.toBeInTheDocument()
+    expect(screen.getByText('pod-pending')).toBeInTheDocument()
+    expect(getResourceSnapshot).toHaveBeenCalledTimes(7)
+
+    emitResourceDelta(
+      ipc,
+      resourceDeltaBatch(
+        'pods',
+        [
+          {
+            operation: 'modified',
+            row: resourceRow('pods', {
+              name: 'pod-pending',
+              namespace: 'alpha',
+              uid: 'uid-pending',
+              status: 'Running',
+              metrics: { containers_ready: '1/1', restart_count: '0' },
+            }),
+          },
+        ],
+        { sequence: 1 },
+      ),
+    )
+    await waitFor(() => {
+      expect(summaryValue('Running')).toBe('3')
+      expect(summaryValue('Unhealthy')).toBe('1')
+      expect(summaryValue('Needs attention')).toBe('1')
+    })
+  })
+
+  it('filters namespaces locally without snapshot refetches and keeps scope visible in all/single modes', async () => {
+    const user = userEvent.setup()
+    const { ipc, getResourceSnapshot } = await renderWorkloadTab({
+      snapshots: {
+        pods: resourceSnapshot('pods', [
+          resourceRow('pods', { name: 'pod-alpha', namespace: 'alpha', uid: 'uid-alpha' }),
+          resourceRow('pods', { name: 'pod-beta', namespace: 'beta', uid: 'uid-beta' }),
+        ]),
+      },
+    })
+    expect(await screen.findByText('pod-alpha')).toBeInTheDocument()
+    expect(screen.getByText('pod-beta')).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Filter by namespace' })).toBeInTheDocument()
+    expect(getResourceSnapshot).toHaveBeenCalledTimes(7)
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Namespace' }), 'alpha')
+    await waitFor(() => expect(screen.queryByText('pod-beta')).not.toBeInTheDocument())
+    expect(screen.getByText('pod-alpha')).toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'Filter by namespace' })).not.toBeInTheDocument()
+    expect(getResourceSnapshot).toHaveBeenCalledTimes(7)
+
+    emitResourceDelta(
+      ipc,
+      resourceDeltaBatch(
+        'pods',
+        [
+          {
+            operation: 'added',
+            row: resourceRow('pods', { name: 'pod-gamma', namespace: 'gamma', uid: 'uid-gamma' }),
+          },
+        ],
+        { sequence: 1 },
+      ),
+    )
+    await waitFor(() => expect(screen.queryByText('pod-gamma')).not.toBeInTheDocument())
+    expect(getResourceSnapshot).toHaveBeenCalledTimes(7)
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Namespace' }), '__all__')
+    expect(await screen.findByText('pod-gamma')).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Filter by namespace' })).toBeInTheDocument()
+    expect(getResourceSnapshot).toHaveBeenCalledTimes(7)
+  })
+
+  it('opens a live summary-only drawer from row activation, closes via Escape and close control, and has no per-row API calls', async () => {
+    const user = userEvent.setup()
+    const alpha = resourceRow('pods', {
+      name: 'pod-alpha',
+      namespace: 'default',
+      uid: 'uid-drawer',
+      status: 'Running',
+      age: '4m',
+      metrics: { containers_ready: '1/2', restart_count: '0', node: 'node-a' },
+    })
+    const beta = resourceRow('pods', {
+      name: 'pod-beta',
+      namespace: 'default',
+      uid: 'uid-beta',
+      status: 'Pending',
+      age: '1m',
+      metrics: {},
+    })
+    const { ipc, getResourceSnapshot } = await renderWorkloadTab({
+      snapshots: { pods: resourceSnapshot('pods', [alpha, beta]) },
+    })
+    expect(await screen.findByText('pod-alpha')).toBeInTheDocument()
+    expect(getResourceSnapshot).toHaveBeenCalledTimes(7)
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select pod-alpha' }))
+    expect(screen.getByRole('checkbox', { name: 'Select pod-alpha' })).toBeChecked()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    const alphaRow = screen.getByRole('row', { name: /pod-alpha/ })
+    await user.click(within(alphaRow).getByText('pod-alpha'))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('heading', { name: 'pod-alpha' })).toBeInTheDocument()
+    expect(within(dialog).getAllByText('Pods').length).toBeGreaterThan(0)
+    expect(within(dialog).getByText('default')).toBeInTheDocument()
+    expect(within(dialog).getByText('uid-drawer')).toBeInTheDocument()
+    expect(within(dialog).getByText('Running')).toBeInTheDocument()
+    expect(within(dialog).getByText('4m')).toBeInTheDocument()
+    expect(within(dialog).getByText('1/2')).toBeInTheDocument()
+    expect(within(dialog).getByText('node-a')).toBeInTheDocument()
+    expect(within(dialog).getByText(/Unhealthy/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/Raw objects, YAML, and logs are not shown/i)).toBeInTheDocument()
+    const actions = within(dialog).getByRole('button', { name: 'Actions' })
+    expect(actions).toBeDisabled()
+    expect(within(dialog).getByText(/read-only workload view/i)).toBeInTheDocument()
+    expect(getResourceSnapshot).toHaveBeenCalledTimes(7)
+
+    emitResourceDelta(
+      ipc,
+      resourceDeltaBatch(
+        'pods',
+        [
+          {
+            operation: 'modified',
+            row: {
+              ...alpha,
+              status: 'Running',
+              age: '5m',
+              metrics: { containers_ready: '2/2', restart_count: '0', node: 'node-a' },
+            },
+          },
+        ],
+        { sequence: 1 },
+      ),
+    )
+    await waitFor(() => {
+      expect(within(dialog).getByText('2/2')).toBeInTheDocument()
+      expect(within(dialog).getByText('5m')).toBeInTheDocument()
+      expect(within(dialog).getByText(/Healthy/)).toBeInTheDocument()
+    })
+    expect(within(dialog).queryByText(/Unhealthy/)).not.toBeInTheDocument()
+    expect(getResourceSnapshot).toHaveBeenCalledTimes(7)
+
+    emitResourceDelta(
+      ipc,
+      resourceDeltaBatch('pods', [{ operation: 'deleted', row: alpha }], { sequence: 2 }),
+    )
+    expect(await within(dialog).findByText('Resource deleted')).toBeInTheDocument()
+    expect(within(dialog).getByText(/no longer in the cache/i)).toBeInTheDocument()
+    expect(screen.queryByRole('row', { name: /pod-alpha/ })).not.toBeInTheDocument()
+    expect(getResourceSnapshot).toHaveBeenCalledTimes(7)
+
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    const betaRow = screen.getByRole('row', { name: /pod-beta/ })
+    betaRow.focus()
+    await user.keyboard(' ')
+    expect(screen.getByRole('checkbox', { name: 'Select pod-beta' })).toBeChecked()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    betaRow.focus()
+    await user.keyboard('{Enter}')
+    const secondDialog = await screen.findByRole('dialog')
+    expect(within(secondDialog).getByRole('heading', { name: 'pod-beta' })).toBeInTheDocument()
+    await user.click(within(secondDialog).getByRole('button', { name: 'Close resource details' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(getResourceSnapshot).toHaveBeenCalledTimes(7)
   })
 })

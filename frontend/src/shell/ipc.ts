@@ -1,16 +1,19 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { FALLBACK_INFO, type AppInfo } from '../appInfo'
+import type { ResourceKindId } from './catalog'
 import {
   CONTEXTS_UPDATED_EVENT,
   CONNECTION_STATUS_EVENT,
   DEFAULT_SHELL_UI_STATE,
   ERROR_MESSAGES,
+  RESOURCE_CACHE_DELTA_EVENT,
   type AppError,
   type ConnectionStatus,
   type ContextsPayload,
   type ErrorCode,
   type NamespacesPayload,
+  type ResourceSnapshot,
   type ShellUiState,
 } from './types'
 
@@ -24,6 +27,7 @@ export interface ShellIpc {
   switchNamespace(namespace: string): Promise<ConnectionStatus>
   getShellState(): Promise<ShellUiState>
   saveShellState(state: ShellUiState): Promise<ShellUiState>
+  getResourceSnapshot(kind: ResourceKindId, namespace: string | null): Promise<ResourceSnapshot>
   listen(event: string, handler: (payload: unknown) => void): Promise<UnlistenFn>
 }
 
@@ -60,6 +64,8 @@ export function createTauriIpc(): ShellIpc {
     switchNamespace: (namespace) => invoke<ConnectionStatus>('switch_namespace', { namespace }),
     getShellState: () => invoke<ShellUiState>('get_shell_state'),
     saveShellState: (state) => invoke<ShellUiState>('save_shell_state', { state }),
+    getResourceSnapshot: (kind, namespace) =>
+      invoke<ResourceSnapshot>('get_resource_snapshot', { kind, namespace }),
     listen: (event, handler) =>
       listen<unknown>(event, (eventPayload) => {
         handler(eventPayload.payload)
@@ -83,6 +89,7 @@ function createPreviewIpc(): ShellIpc {
       state = next
       return Promise.resolve(next)
     },
+    getResourceSnapshot: () => Promise.reject(safeAppError('not_connected')),
     listen: () => Promise.resolve(() => undefined),
   }
 }
@@ -94,4 +101,5 @@ export function createShellIpc(): ShellIpc {
 export const EVENT_NAMES = {
   contextsUpdated: CONTEXTS_UPDATED_EVENT,
   connectionStatus: CONNECTION_STATUS_EVENT,
+  resourceCacheDelta: RESOURCE_CACHE_DELTA_EVENT,
 } as const

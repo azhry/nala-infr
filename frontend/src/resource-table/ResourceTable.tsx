@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -13,6 +14,8 @@ import {
   saveResourceTablePreferences,
 } from './preferences'
 import type {
+  ResourceRowHealth,
+  ResourceTableActionsConfig,
   ResourceTableColumn,
   ResourceTableDensity,
   ResourceTablePreferences,
@@ -29,8 +32,11 @@ export type ResourceTableProps<Row extends ResourceTableRow> = {
   emptyMessage?: string
   loading?: boolean
   error?: string | null
+  namespaceScope?: string | null
+  actions?: ResourceTableActionsConfig
   onScroll?: () => void
   onSelectionChange?: (selectedUids: readonly string[]) => void
+  onRowActivate?: (row: Row) => void
 }
 
 const OVERSCAN_ROWS = 8
@@ -57,6 +63,20 @@ function moveColumn(order: readonly string[], id: string, direction: -1 | 1): st
   return next
 }
 
+function HealthBadge({ health }: { health: ResourceRowHealth }) {
+  return (
+    <span
+      className={'resource-table-health tone-' + health.tone}
+      aria-label={'Health: ' + health.label}
+      title={health.detail}
+      data-health={health.tone}
+    >
+      <span className="resource-table-health-dot" aria-hidden="true" />
+      {health.label}
+    </span>
+  )
+}
+
 export function ResourceTable<Row extends ResourceTableRow>({
   kindId,
   label,
@@ -65,9 +85,13 @@ export function ResourceTable<Row extends ResourceTableRow>({
   emptyMessage = 'No resources found.',
   loading = false,
   error = null,
+  namespaceScope,
+  actions,
   onScroll,
   onSelectionChange,
+  onRowActivate,
 }: ResourceTableProps<Row>) {
+  const actionsNoteId = useId()
   const columnIds = columns.map((column) => column.id)
   const [preferences, setPreferences] = useState<ResourceTablePreferences>(() =>
     loadResourceTablePreferences(kindId, columnIds),
@@ -101,6 +125,12 @@ export function ResourceTable<Row extends ResourceTableRow>({
     setSelectionRows(rows)
     setSelectedUids((current) => new Set([...current].filter((uid) => available.has(uid))))
   }
+
+  const scopedNamespace = typeof namespaceScope === 'string' ? namespaceScope : null
+  if (scopedNamespace !== null && namespace !== '__all__') {
+    setNamespace('__all__')
+  }
+  const effectiveNamespace = scopedNamespace === null ? namespace : '__all__'
 
   useEffect(() => {
     onSelectionChange?.([...selectedUids])
@@ -154,10 +184,10 @@ export function ResourceTable<Row extends ResourceTableRow>({
       deriveRows(
         rows,
         visibleColumns,
-        { query: debouncedQuery, namespace, status },
+        { query: debouncedQuery, namespace: effectiveNamespace, status },
         preferences.sort,
       ),
-    [debouncedQuery, namespace, preferences.sort, rows, status, visibleColumns],
+    [debouncedQuery, effectiveNamespace, preferences.sort, rows, status, visibleColumns],
   )
 
   const namespaceOptions = useMemo(
@@ -187,7 +217,14 @@ export function ResourceTable<Row extends ResourceTableRow>({
   const renderedRows = visibleRows.slice(startIndex, endIndex)
   const topSpacerHeight = startIndex * rowHeight
   const bottomSpacerHeight = Math.max(0, (visibleRows.length - endIndex) * rowHeight)
-  const hasFilters = Boolean(query.trim() || namespace !== '__all__' || status !== '__all__')
+  const hasFilters = Boolean(
+    query.trim() || (scopedNamespace === null && namespace !== '__all__') || status !== '__all__',
+  )
+  const hasLabels = rows.some((row) => row.labels && Object.keys(row.labels).length > 0)
+  const searchCopy = hasLabels
+    ? 'Search ' + label.toLowerCase() + ' by name, namespace, or label'
+    : 'Search ' + label.toLowerCase() + ' by name or namespace'
+  const searchPlaceholder = hasLabels ? 'Search name, namespace, labels…' : 'Search name or namespace…'
 
   function updatePreferences(update: (current: ResourceTablePreferences) => ResourceTablePreferences) {
     setPreferences((current) => update(current))
@@ -239,7 +276,7 @@ export function ResourceTable<Row extends ResourceTableRow>({
   function handleRowKeyDown(
     event: ReactKeyboardEvent<HTMLTableRowElement>,
     index: number,
-    uid: string,
+    row: Row,
   ) {
     if (event.key === 'ArrowDown') {
       event.preventDefault()
@@ -253,10 +290,18 @@ export function ResourceTable<Row extends ResourceTableRow>({
     } else if (event.key === 'End') {
       event.preventDefault()
       focusRow(visibleRows.length - 1)
-    } else if (event.key === 'Enter' || event.key === ' ') {
+    } else if (event.key === ' ') {
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLButtonElement) return
       event.preventDefault()
-      toggleSelected(uid)
+      toggleSelected(row.uid)
+    } else if (event.key === 'Enter') {
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLButtonElement) return
+      event.preventDefault()
+      if (onRowActivate) {
+        onRowActivate(row)
+      } else {
+        toggleSelected(row.uid)
+      }
     }
   }
 
@@ -284,30 +329,32 @@ export function ResourceTable<Row extends ResourceTableRow>({
     <section className={'resource-table-shell density-' + density}>
       <div className="resource-table-toolbar">
         <label className="resource-table-search">
-          <span>Search {label.toLowerCase()} by name, namespace, or label</span>
+          <span>{searchCopy}</span>
           <input
             type="search"
-            aria-label={'Search ' + label.toLowerCase() + ' by name, namespace, or label'}
+            aria-label={searchCopy}
             value={query}
             onChange={(event) => setQuery(event.currentTarget.value)}
-            placeholder="Search name, namespace, labels…"
+            placeholder={searchPlaceholder}
           />
         </label>
-        <label className="resource-table-filter">
-          <span>Namespace filter</span>
-          <select
-            aria-label="Filter by namespace"
-            value={namespace}
-            onChange={(event) => setNamespace(event.currentTarget.value)}
-          >
-            <option value="__all__">All namespaces</option>
-            {namespaceOptions.map((value) => (
-              <option key={value} value={value}>
-                {value}
-              </option>
-            ))}
-          </select>
-        </label>
+        {scopedNamespace === null ? (
+          <label className="resource-table-filter">
+            <span>Namespace filter</span>
+            <select
+              aria-label="Filter by namespace"
+              value={namespace}
+              onChange={(event) => setNamespace(event.currentTarget.value)}
+            >
+              <option value="__all__">All namespaces</option>
+              {namespaceOptions.map((value) => (
+                <option key={value} value={value}>
+                  {value}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
         <label className="resource-table-filter">
           <span>Status filter</span>
           <select
@@ -401,6 +448,23 @@ export function ResourceTable<Row extends ResourceTableRow>({
         >
           Clear filters
         </button>
+        {actions ? (
+          <div className="resource-table-actions">
+            <button
+              type="button"
+              className="resource-table-action-button"
+              disabled
+              aria-disabled="true"
+              aria-describedby={actionsNoteId}
+              title={actions.disabledReason}
+            >
+              {actions.label ?? 'Actions'}
+            </button>
+            <span id={actionsNoteId} className="resource-table-actions-note">
+              {actions.disabledReason}
+            </span>
+          </div>
+        ) : null}
       </div>
 
       <div className="resource-table-meta" role="status" aria-live="polite">
@@ -546,7 +610,7 @@ export function ResourceTable<Row extends ResourceTableRow>({
                         if (element) rowRefs.current.set(row.uid, element)
                         else rowRefs.current.delete(row.uid)
                       }}
-                      onKeyDown={(event) => handleRowKeyDown(event, rowIndex, row.uid)}
+                      onKeyDown={(event) => handleRowKeyDown(event, rowIndex, row)}
                       onClick={(event) => {
                         if (
                           event.target instanceof HTMLInputElement ||
@@ -554,7 +618,11 @@ export function ResourceTable<Row extends ResourceTableRow>({
                         ) {
                           return
                         }
-                        toggleSelected(row.uid)
+                        if (onRowActivate) {
+                          onRowActivate(row)
+                        } else {
+                          toggleSelected(row.uid)
+                        }
                       }}
                     >
                       <td role="cell" className="resource-table-select-cell">
@@ -571,7 +639,17 @@ export function ResourceTable<Row extends ResourceTableRow>({
                           key={column.id}
                           style={{ width: preferences.columnWidths[column.id] ?? column.width ?? 180 }}
                         >
-                          {column.cell(row)}
+                          {column.id === 'name' ? (
+                            <span className="resource-table-name-cell">
+                              <span className="resource-table-name-text">{column.cell(row)}</span>
+                              {row.health &&
+                              (row.health.tone === 'unhealthy' || row.health.tone === 'attention') ? (
+                                <HealthBadge health={row.health} />
+                              ) : null}
+                            </span>
+                          ) : (
+                            column.cell(row)
+                          )}
                         </td>
                       ))}
                     </tr>
